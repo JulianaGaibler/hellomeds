@@ -1,4 +1,9 @@
 unreleased:
+  notes: []
+releases:
+- version: 0.1.12
+  versionCode: 21
+  date: '2026-12-27'
   notes:
   - Get notified when a medication cycle or its break starts
   - Fixed a crash that could happen when switching days
@@ -7,7 +12,6 @@ unreleased:
   - Changing or removing a schedule asks about a due dose
   - Undone doses stay unlogged, and you can set the date a dose was taken
   - Container estimates follow your schedule, and stock alerts match the current numbers
-releases:
 - version: 0.1.11
   versionCode: 20
   date: '2026-11-08'
