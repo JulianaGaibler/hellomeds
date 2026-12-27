@@ -1,0 +1,25 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  unit-tests:
+    # The shared tests run on the iOS simulator, which needs macOS.
+    runs-on: macos-latest
+    env:
+      # gradle.properties asks for more heap than the macOS runners can spare.
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4g
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'zulu'
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Shared tests
+        run: ./gradlew :core:data:iosSimulatorArm64Test :core:domain:iosSimulatorArm64Test :shared:iosSimulatorArm64Test
+      - name: Android unit tests
+        run: ./gradlew :androidApp:testGoogleScreenshotDebugUnitTest

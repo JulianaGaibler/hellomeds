@@ -52,6 +52,12 @@ kotlin {
         iosMain.dependencies {
             implementation(libs.androidx.sqlite.framework)
         }
+
+        // Tests only. The app uses SQLCipher, and Apple's own SQLite cannot back the
+        // framework driver in a test binary.
+        iosTest.dependencies {
+            implementation(libs.androidx.sqlite.bundled)
+        }
     }
 }
 
