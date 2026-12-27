@@ -14,6 +14,7 @@ import me.juliana.hellomeds.data.backup.FakeResolverState
 import me.juliana.hellomeds.data.createImportanceLabel
 import me.juliana.hellomeds.data.createMedication
 import me.juliana.hellomeds.data.createSchedule
+import me.juliana.hellomeds.data.database.AppDatabase
 import me.juliana.hellomeds.data.database.createTestDatabase
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.database.entities.Schedule
@@ -27,12 +28,11 @@ import kotlin.time.Clock
 import kotlin.time.Instant
 
 /** The tracking services on a real database, with a settable clock and device zone. */
-class TrackingHarness : TimeProvider, Clock {
+class TrackingHarness(val database: AppDatabase = createTestDatabase()) : TimeProvider, Clock {
     var zone: TimeZone = TimeZone.of("Europe/Berlin")
     var nowMs = 0L
     override fun now(): Instant = Instant.fromEpochMilliseconds(nowMs)
 
-    val database = createTestDatabase()
     val medications = database.medicationDao()
     val schedules = database.scheduleDao()
     val history = database.medicationHistoryDao()
