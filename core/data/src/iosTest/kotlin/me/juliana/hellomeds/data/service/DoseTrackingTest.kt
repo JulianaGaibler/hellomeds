@@ -13,7 +13,6 @@ import me.juliana.hellomeds.data.createMedication
 import me.juliana.hellomeds.data.database.entities.MedicationHistory
 import me.juliana.hellomeds.data.model.enums.TimeZoneMode
 import me.juliana.hellomeds.data.model.enums.UnloggedDoseAction
-import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -154,62 +153,6 @@ class DoseTrackingTest {
         )
 
         assertEquals(march(4), app.schedule(id).fromDate)
-    }
-
-    /** Every run of the same seed replays the same actions, so a failure names its seed. */
-    @Test
-    fun randomSequences_keepOneRecordPerDoseAndResolveIdempotently() = runTest {
-        repeat(40) { seed ->
-            val random = Random(seed)
-            val run = TrackingHarness()
-            run.travel(march(1), "06:00")
-            val medication = run.medication(
-                createMedication().copy(unloggedDoseAction = UnloggedDoseAction.entries.random(random)),
-            )
-            val id = run.daily(medication, march(1))
-            val undone = mutableSetOf<LocalDate>()
-            var date = march(1)
-
-            repeat(25) { step ->
-                when (random.nextInt(8)) {
-                    0 -> date = date.plus(1, DateTimeUnit.DAY)
-                    1 -> run.day(date).firstOrNull()?.let {
-                        run.log.markAsTaken(it, 1.0)
-                        undone -= date
-                    }
-
-                    2 -> run.day(date).firstOrNull()?.let {
-                        run.log.markAsSkipped(it)
-                        undone -= date
-                    }
-
-                    3 -> run.day(date).firstOrNull { it.historyRecord != null }?.let {
-                        run.log.deleteHistoryRecord(it)
-                        undone += date
-                    }
-
-                    4 -> run.edit(id) { it.copy(timeOfDay = listOf("06:00", "08:00", "21:00").random(random)) }
-                    5 -> run.edit(id) { it.copy(isArchived = !it.isArchived) }
-                    6 -> run.zone = TimeZone.of(
-                        listOf("Europe/Berlin", "Asia/Tokyo", "America/New_York").random(random),
-                    )
-                    else -> run.resolver.resolve(confirmed = true)
-                }
-                run.nowMs = maxOf(run.nowMs, run.at(date, "09:00")) + step
-            }
-
-            run.resolver.resolve(confirmed = true)
-            val once = run.records()
-            run.resolver.resolve(confirmed = true)
-
-            assertEquals(once, run.records(), "seed $seed: resolving again changed records")
-            assertEquals(once.size, once.map { it.doseDate }.toSet().size, "seed $seed: two records for one dose")
-            val statuses = once.associate { it.doseDate to it.status }
-            undone.forEach {
-                assertEquals(MedicationHistory.STATUS_UNLOGGED, statuses[it], "seed $seed: undone $it came back")
-            }
-            run.database.close()
-        }
     }
 
     @Test

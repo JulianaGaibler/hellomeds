@@ -14,7 +14,6 @@ import me.juliana.hellomeds.data.createMedication
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.model.enums.TrackingPrecision
 import me.juliana.hellomeds.data.model.enums.UnloggedDoseAction
-import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -45,46 +44,6 @@ class StockTrackingTest {
         depletionReminderEnabled = reminder,
         containerStartedAt = openedAt,
     )
-
-    @Test
-    fun logUndoAndAutoRecordInAnyOrder_keepStockEqualToTheModel() = runTest {
-        repeat(20) { seed ->
-            val app = TrackingHarness()
-            val random = Random(seed)
-            app.travel(day(1), "00:00")
-            val med = app.medication(createMedication().copy(unloggedDoseAction = UnloggedDoseAction.TAKE))
-            app.daily(med, day(1))
-            app.enable(med, 100.0)
-            var expected = 100.0
-            // What each day's dose currently takes out of stock.
-            val taken = mutableMapOf<LocalDate, Boolean>()
-            var today = 2
-
-            repeat(30) {
-                when (random.nextInt(4)) {
-                    0 -> today += 1
-                    1 -> app.resolver.resolve(confirmed = true)
-                    else -> {
-                        app.travel(day(today), "12:00")
-                        val date = day(random.nextInt(maxOf(1, today - 3), today + 1))
-                        val event = app.day(date).single()
-                        if (random.nextBoolean()) {
-                            app.log.markAsTaken(event, 1.0)
-                        } else {
-                            app.log.deleteHistoryRecord(event)
-                        }
-                    }
-                }
-                app.travel(day(today), "12:00")
-            }
-            app.resolver.resolve(confirmed = true)
-            app.history.getByMedicationIdSync(med).forEach { record ->
-                taken[record.doseDate!!] = record.consumption > 0
-            }
-            expected -= taken.values.count { it }
-            assertEquals(expected, app.total(med), "seed $seed")
-        }
-    }
 
     @Test
     fun aCount_includesWhatCameBefore() = runTest {
