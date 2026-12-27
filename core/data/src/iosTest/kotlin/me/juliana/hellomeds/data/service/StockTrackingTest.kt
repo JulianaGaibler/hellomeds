@@ -213,4 +213,16 @@ class StockTrackingTest {
         assertEquals(emptyList(), app.alerted)
         assertEquals(true, app.tracked(med).lowStockAlertSent)
     }
+
+    @Test
+    fun runOut_isTheDayOfTheDoseThatEmptiesStock() = runTest {
+        val app = TrackingHarness()
+        app.travel(day(1), "00:00")
+        val med = app.medication()
+        app.daily(med, day(1), dose = 2.0)
+        app.enable(med, 9.0)
+
+        // Two a day from 9 runs out with the fifth dose.
+        assertEquals(day(5), app.stock.calculateStockStatus(app.tracked(med)).runOutDate)
+    }
 }
