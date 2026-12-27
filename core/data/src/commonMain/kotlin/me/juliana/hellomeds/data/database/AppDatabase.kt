@@ -19,6 +19,7 @@ import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.database.entities.MedicationHistory
 import me.juliana.hellomeds.data.database.entities.NotificationSessionEntity
 import me.juliana.hellomeds.data.database.entities.Schedule
+import me.juliana.hellomeds.data.database.entities.ScheduleRevision
 import me.juliana.hellomeds.data.database.entities.StockAdjustment
 
 @Database(
@@ -29,6 +30,7 @@ import me.juliana.hellomeds.data.database.entities.StockAdjustment
         MedicationHistory::class,
         StockAdjustment::class,
         NotificationSessionEntity::class,
+        ScheduleRevision::class,
     ],
     version = DATABASE_SCHEMA_VERSION,
     exportSchema = true,

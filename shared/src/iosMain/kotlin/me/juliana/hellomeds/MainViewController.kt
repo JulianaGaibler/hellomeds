@@ -331,13 +331,12 @@ private suspend fun handleAlarmAction(
     val sessionManager = koin.get<IOSNotificationSessionManager>()
     val reconciler = koin.get<ScheduleReconciler>()
 
-    val events = projector.getActionableEventsAtTime(scheduledTime)
-    val now = me.juliana.hellomeds.data.util.currentTimeMillis()
+    val events = projector.eventsForAction(scheduledTime, scheduleIds.toList())
 
     for (event in events) {
         if (event.scheduleId in scheduleIds) {
             if (isTaken) {
-                historyRepo.markAsTaken(event, event.dose, now)
+                historyRepo.markAsTaken(event, event.dose)
             } else {
                 historyRepo.markAsSkipped(event)
             }

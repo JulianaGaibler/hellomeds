@@ -9,6 +9,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
+import kotlinx.datetime.LocalDate
 import me.juliana.hellomeds.data.database.entities.MedicationHistory
 
 @Dao
@@ -68,74 +69,42 @@ interface MedicationHistoryDao {
     suspend fun getInTimeRangeSuspend(startTime: Long, endTime: Long): List<MedicationHistory>
 
     /**
-     * Find history record matching a specific schedule + time slot.
-     * Used by ScheduleProjector to determine if a projected event has been acted upon.
+     * Get all history for reactive flows (e.g. completion status calculator).
      */
+    @Query("SELECT * FROM medication_history WHERE scheduleId = :scheduleId AND doseDate = :doseDate LIMIT 1")
+    suspend fun findByDose(scheduleId: Int, doseDate: LocalDate): MedicationHistory?
+
+    @Query("SELECT MAX(doseDate) FROM medication_history WHERE scheduleId = :scheduleId")
+    suspend fun latestDoseDate(scheduleId: Int): LocalDate?
+
+    /** Records a projection needs: scheduled ones by dose date, all of them also by time. */
     @Query(
         """
     SELECT * FROM medication_history
-    WHERE scheduleId = :scheduleId
-      AND scheduledTime = :scheduledTime
-    LIMIT 1
+    WHERE (doseDate >= :fromDate AND doseDate <= :toDate)
+       OR (scheduledTime >= :startTime AND scheduledTime < :endTime)
+       OR (scheduledTime IS NULL AND takenTime >= :startTime AND takenTime < :endTime)
     """,
     )
-    suspend fun getByScheduleAndTime(scheduleId: Int, scheduledTime: Long): MedicationHistory?
+    suspend fun getForProjection(
+        fromDate: LocalDate,
+        toDate: LocalDate,
+        startTime: Long,
+        endTime: Long,
+    ): List<MedicationHistory>
 
-    /**
-     * Get all history for reactive flows (e.g. completion status calculator).
-     */
     @Query("SELECT * FROM medication_history ORDER BY COALESCE(scheduledTime, takenTime) DESC")
     fun getAll(): Flow<List<MedicationHistory>>
 
     /**
-     * Find existing history record by composite key (for duplicate prevention).
-     */
-    @Query(
-        """
-    SELECT id FROM medication_history
-    WHERE medicationId = :medId AND scheduleId = :scheduleId AND scheduledTime = :scheduledTime
-    LIMIT 1
-    """,
-    )
-    suspend fun findByCompositeKey(medId: Int, scheduleId: Int, scheduledTime: Long): Int?
-
-    /**
-     * Get all history records matching a composite key (for duplicate cleanup).
-     */
-    @Query(
-        """
-    SELECT * FROM medication_history
-    WHERE medicationId = :medId AND scheduleId = :scheduleId AND scheduledTime = :scheduledTime
-    """,
-    )
-    suspend fun getAllByCompositeKey(medId: Int, scheduleId: Int, scheduledTime: Long): List<MedicationHistory>
-
-    /**
      * Update status, dose, and taken time on an existing record (for upsert-style dedup).
      */
-    @Query("UPDATE medication_history SET status = :status, actualDose = :dose, takenTime = :takenTime WHERE id = :id")
-    suspend fun updateStatusAndDose(id: Int, status: String, dose: Double, takenTime: Long)
-
     /** Mark a record skipped, clearing the dose and time it was taken at. */
-    @Query("UPDATE medication_history SET status = :status, actualDose = NULL, takenTime = NULL WHERE id = :id")
-    suspend fun updateStatusToSkipped(id: Int, status: String)
-
     /**
      * Delete a history record (for undo/revert operations).
      */
     @Query("DELETE FROM medication_history WHERE id = :id")
     suspend fun deleteById(id: Int)
-
-    /**
-     * Delete all history records matching a composite key (removes duplicates).
-     */
-    @Query(
-        """
-    DELETE FROM medication_history
-    WHERE medicationId = :medId AND scheduleId = :scheduleId AND scheduledTime = :scheduledTime
-    """,
-    )
-    suspend fun deleteByCompositeKey(medId: Int, scheduleId: Int, scheduledTime: Long)
 
     /**
      * Count TAKEN and AUTO_TAKEN history records for a medication since a given timestamp.

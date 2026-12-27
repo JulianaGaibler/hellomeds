@@ -7,6 +7,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import kotlinx.datetime.LocalDate
 import me.juliana.hellomeds.data.util.currentTimeMillis
 
 /**
@@ -33,12 +34,10 @@ import me.juliana.hellomeds.data.util.currentTimeMillis
         Index("medicationId"),
         Index("scheduleId"),
         Index("scheduledTime"),
-        // Structural guarantee against duplicate scheduled-dose log entries. PRN
-        // ("as-needed") doses with NULL scheduleId/scheduledTime remain valid:
-        // SQLite treats NULL values in UNIQUE indexes as distinct, so multiple
-        // PRN rows per medication are allowed.
+        // One record per dose occurrence. As-needed rows have no schedule or date, and SQLite
+        // treats NULL values in unique indexes as distinct.
         Index(
-            value = ["medicationId", "scheduleId", "scheduledTime"],
+            value = ["medicationId", "scheduleId", "doseDate"],
             unique = true,
             name = "index_medication_history_dedup",
         ),
@@ -53,14 +52,22 @@ data class MedicationHistory(
     val takenTime: Long? = null, // When was it actually taken? null for skipped
     val scheduledDose: Double,
     val actualDose: Double? = null,
-    val status: String, // TAKEN, SKIPPED, AUTO_SKIPPED, AUTO_TAKEN
+    val status: String, // TAKEN, SKIPPED, AUTO_SKIPPED, AUTO_TAKEN, UNLOGGED
     val notes: String? = null,
     val createdAt: Long = currentTimeMillis(),
+    /**
+     * The date of the scheduled occurrence in its definition's zone. Together with [scheduleId]
+     * it identifies the dose. Null for as-needed doses and for extra rows that lost their slot.
+     */
+    val doseDate: LocalDate? = null,
 ) {
     companion object {
         const val STATUS_TAKEN = "TAKEN"
         const val STATUS_SKIPPED = "SKIPPED"
         const val STATUS_AUTO_SKIPPED = "AUTO_SKIPPED"
         const val STATUS_AUTO_TAKEN = "AUTO_TAKEN"
+
+        /** The user undid the dose. It shows as not logged and is never auto-recorded. */
+        const val STATUS_UNLOGGED = "UNLOGGED"
     }
 }

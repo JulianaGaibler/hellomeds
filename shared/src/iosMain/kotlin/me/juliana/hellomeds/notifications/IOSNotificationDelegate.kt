@@ -298,11 +298,10 @@ class IOSNotificationDelegate : NSObject(), UNUserNotificationCenterDelegateProt
         AppLogger.d(DELEGATE_TAG, "Processing TAKE for ${scheduleIds.size} schedules at $scheduledTime")
 
         val events = findMatchingEvents(scheduledTime, scheduleIds)
-        val now = clock.now().toEpochMilliseconds()
 
         for (event in events) {
             if (event.isActionable) {
-                historyRepo.markAsTaken(event, event.dose, now)
+                historyRepo.markAsTaken(event, event.dose)
                 AppLogger.d(DELEGATE_TAG, "Marked schedule=${event.scheduleId} as taken")
             }
         }
@@ -471,17 +470,9 @@ class IOSNotificationDelegate : NSObject(), UNUserNotificationCenterDelegateProt
         }
     }
 
-    /**
-     * Finds projected events matching the given time slot and schedule IDs.
-     */
-    private suspend fun findMatchingEvents(scheduledTime: Long, scheduleIds: List<Int>): List<ProjectedEvent> {
-        val tolerance = 60_000L
-        val events = projector.projectEvents(scheduledTime - tolerance, scheduledTime + tolerance)
-        return events.filter { event ->
-            event.scheduleId in scheduleIds &&
-                kotlin.math.abs(event.scheduledTime - scheduledTime) < tolerance
-        }
-    }
+    /** The doses a notification for this time slot and these schedules stands for. */
+    private suspend fun findMatchingEvents(scheduledTime: Long, scheduleIds: List<Int>): List<ProjectedEvent> =
+        projector.eventsForAction(scheduledTime, scheduleIds)
 }
 
 // setInterruptionLevel is imported from IOSScheduleReconciler.kt via the shared bridge

@@ -5,6 +5,7 @@ package me.juliana.hellomeds.data.backup
 
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.plus
@@ -50,7 +51,9 @@ object BackupDataDateShifter {
         cycleStartDate = shiftLocalDate(med.cycleStartDate, dayDelta),
         stock = med.stock?.let { shiftStock(it, delta) },
         schedules = med.schedules.map { shiftSchedule(it, delta, dayDelta) },
-        history = med.history.map { shiftHistory(it, delta) },
+        history = med.history.map { shiftHistory(it, delta, dayDelta) },
+        unloggedHistory = med.unloggedHistory.map { shiftHistory(it, delta, dayDelta) },
+        deletedSchedules = med.deletedSchedules.map { shiftSchedule(it, delta, dayDelta) },
         stockAdjustments = med.stockAdjustments.map { shiftStockAdjustment(it, delta) },
     )
 
@@ -59,9 +62,29 @@ object BackupDataDateShifter {
             startDate = shiftLocalDate(schedule.startDate, dayDelta) ?: schedule.startDate,
             endDate = shiftLocalDate(schedule.endDate, dayDelta),
             createdAt = shiftInstant(schedule.createdAt, delta),
+            fromDate = shiftLocalDate(schedule.fromDate, dayDelta),
+            floor = shiftLocalDateTime(schedule.floor, dayDelta),
+            autoFrom = shiftLocalDateTime(schedule.autoFrom, dayDelta),
+            legacyUntil = shiftLocalDate(schedule.legacyUntil, dayDelta),
+            revisions = schedule.revisions.map { revision ->
+                revision.copy(
+                    fromDate = shiftLocalDate(revision.fromDate, dayDelta) ?: revision.fromDate,
+                    untilDate = shiftLocalDate(revision.untilDate, dayDelta) ?: revision.untilDate,
+                    startDate = shiftLocalDate(revision.startDate, dayDelta) ?: revision.startDate,
+                    endDate = shiftLocalDate(revision.endDate, dayDelta),
+                    autoFrom = shiftLocalDateTime(revision.autoFrom, dayDelta),
+                    cycleStartDate = shiftLocalDate(revision.cycleStartDate, dayDelta),
+                )
+            },
         )
 
-    private fun shiftHistory(history: BackupHistory, delta: Duration): BackupHistory = history.copy(
+    private fun shiftLocalDateTime(iso: String?, dayDelta: Long): String? {
+        val parsed = iso?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() } ?: return iso
+        return LocalDateTime(parsed.date.plus(dayDelta, DateTimeUnit.DAY), parsed.time).toString()
+    }
+
+    private fun shiftHistory(history: BackupHistory, delta: Duration, dayDelta: Long): BackupHistory = history.copy(
+        doseDate = shiftLocalDate(history.doseDate, dayDelta),
         scheduledTime = shiftInstant(history.scheduledTime, delta),
         takenTime = shiftInstant(history.takenTime, delta),
         createdAt = shiftInstant(history.createdAt, delta),

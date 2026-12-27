@@ -12,9 +12,9 @@ interface ResolverStateStore {
     suspend fun getWatermark(): Long?
     suspend fun setWatermark(value: Long)
 
-    /** Device timezone at the last resolver run, used to detect timezone changes. */
-    suspend fun getLastSeenTimeZoneId(): String?
-    suspend fun setLastSeenTimeZoneId(id: String)
+    /** True once the resolver has adopted the watermark of a version without dose dates. */
+    suspend fun isDoseDateBaselineSet(): Boolean
+    suspend fun setDoseDateBaselineSet()
 
     /** Days of history waiting for the user's confirmation, or null when nothing is waiting. */
     suspend fun setBackfillPendingDays(days: Int?)

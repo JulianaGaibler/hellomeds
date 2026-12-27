@@ -4,6 +4,8 @@
 package me.juliana.hellomeds.data
 
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.toLocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
@@ -36,7 +38,7 @@ fun createSchedule(
     isArchived: Boolean = false,
     originTimeZone: String? = null,
     createdAt: Long = 0L,
-    resolveFrom: Long = 0L,
+    floor: LocalDateTime? = null,
 ): Schedule = Schedule(
     id = id,
     medicationId = medicationId,
@@ -50,7 +52,7 @@ fun createSchedule(
     isArchived = isArchived,
     originTimeZone = originTimeZone,
     createdAt = createdAt,
-    resolveFrom = resolveFrom,
+    floor = floor,
 )
 
 fun createHistory(
@@ -62,6 +64,7 @@ fun createHistory(
     scheduledDose: Double = 1.0,
     actualDose: Double? = null,
     status: String = MedicationHistory.STATUS_TAKEN,
+    doseDate: LocalDate? = scheduleId?.let { scheduledTime?.toLocalDate() },
 ): MedicationHistory = MedicationHistory(
     id = id,
     medicationId = medicationId,
@@ -71,6 +74,7 @@ fun createHistory(
     scheduledDose = scheduledDose,
     actualDose = actualDose,
     status = status,
+    doseDate = doseDate,
 )
 
 fun createProjectedEvent(
@@ -79,12 +83,14 @@ fun createProjectedEvent(
     scheduledTime: Long = 0L,
     dose: Double = 1.0,
     historyRecord: MedicationHistory? = null,
+    doseDate: LocalDate? = scheduledTime.toLocalDate(),
 ): ProjectedEvent = ProjectedEvent(
     scheduleId = scheduleId,
     medicationId = medicationId,
     scheduledTime = scheduledTime,
     dose = dose,
     historyRecord = historyRecord,
+    doseDate = doseDate,
 )
 
 fun createMedication(
@@ -169,6 +175,9 @@ fun createStockAdjustment(
     adjustmentType = adjustmentType.value,
     notes = notes,
 )
+
+private fun Long.toLocalDate(): LocalDate =
+    kotlin.time.Instant.fromEpochMilliseconds(this).toLocalDateTime(TimeZone.currentSystemDefault()).date
 
 /** Converts a LocalDate + time-of-day string to epoch millis in the system default zone. */
 fun LocalDate.toEpochMillis(timeOfDay: String = "00:00"): Long =

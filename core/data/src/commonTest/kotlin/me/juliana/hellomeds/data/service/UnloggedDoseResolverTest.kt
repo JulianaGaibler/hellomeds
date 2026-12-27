@@ -6,6 +6,8 @@ package me.juliana.hellomeds.data.service
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.plus
 import me.juliana.hellomeds.data.backup.CountingReconciler
@@ -24,7 +26,6 @@ import me.juliana.hellomeds.data.dao.MedicationHistoryDao
 import me.juliana.hellomeds.data.database.entities.MedicationHistory
 import me.juliana.hellomeds.data.database.entities.StockAdjustment
 import me.juliana.hellomeds.data.model.enums.StockAdjustmentType
-import me.juliana.hellomeds.data.model.enums.TimeZoneMode
 import me.juliana.hellomeds.data.model.enums.TrackingPrecision
 import me.juliana.hellomeds.data.model.enums.UnloggedDoseAction
 import me.juliana.hellomeds.data.repository.StockTrackingRepository
@@ -112,13 +113,13 @@ class UnloggedDoseResolverTest {
         start: LocalDate = mar1,
         end: LocalDate? = null,
         time: String = "08:00",
-        resolveFrom: Long = 0L,
+        floor: LocalDate? = null,
     ) = createSchedule(
         id = id,
         startDate = start.toEpochMillis(),
         endDate = end?.toEpochMillis(),
         timeOfDay = time,
-        resolveFrom = resolveFrom,
+        floor = floor?.let { LocalDateTime(it, LocalTime(0, 0)) },
     )
 
     private fun autoRows() = historyDao.history.filter { it.status == MedicationHistory.STATUS_AUTO_SKIPPED }
@@ -161,7 +162,7 @@ class UnloggedDoseResolverTest {
         // Days 1..120 are past their deadline; day 121's 08:00 dose is still loggable.
         assertEquals(120, autoRows().size)
         assertEquals(120, result.skipped)
-        assertEquals(day(121).toEpochMillis("08:00"), state.watermark, "Held at the oldest still-loggable dose")
+        assertEquals(time.nowMs, state.watermark)
         assertEquals(120, state.awaySkipped)
     }
 
@@ -203,7 +204,7 @@ class UnloggedDoseResolverTest {
         // First chunk (30 days) commits; the second fails on its 5th insert.
         val failing = FailingHistoryDao(historyDao, failOnInsert = 35)
         assertFailsWith<IllegalStateException> { resolver(failing).resolve() }
-        assertEquals(30, autoRows().size, "Second chunk rolled back entirely")
+        assertEquals(29, autoRows().size, "Second chunk rolled back entirely")
         val watermarkAfterFailure = state.watermark
 
         resolver().resolve(confirmed = true)
@@ -213,108 +214,11 @@ class UnloggedDoseResolverTest {
     }
 
     @Test
-    fun secondRun_doesNotRevisitResolvedSpan() = runTest {
-        scheduleDao.seed(daily())
-        time.nowMs = day(10).toEpochMillis("12:00")
-        resolver().resolve()
-        historyDao.history.clear() // Simulate rows we must never recreate (e.g. deliberately deleted)
-        resolver().resolve()
-        assertTrue(autoRows().isEmpty(), "Span before the watermark is never touched again")
-    }
-
-    @Test
     fun eventsBeforeResolveFrom_areNeverResolved() = runTest {
-        scheduleDao.seed(daily(resolveFrom = day(5).toEpochMillis()))
+        scheduleDao.seed(daily(floor = day(5)))
         time.nowMs = day(10).toEpochMillis("12:00")
         resolver().resolve()
         assertEquals((5..9).map { day(it).toEpochMillis("08:00") }, autoRows().map { it.scheduledTime })
-    }
-
-    @Test
-    fun eventsBeforeResolveFrom_doNotPinTheWatermark() = runTest {
-        time.nowMs = day(10).toEpochMillis("12:00")
-        // Today's 08:00 dose is below resolveFrom (schedule edited at 10:00).
-        scheduleDao.seed(daily(resolveFrom = day(10).toEpochMillis("10:00")))
-        state.watermark = day(10).toEpochMillis("00:00")
-        resolver().resolve()
-        assertEquals(time.nowMs, state.watermark)
-    }
-
-    @Test
-    fun reprojectedEventNearARealLog_isNotInvented() = runTest {
-        // User logged 08:00 on day 2, then moved the schedule to 09:00. The projector now
-        // shows a pending 09:00 dose on day 2 that never existed.
-        scheduleDao.seed(daily(time = "09:00"))
-        historyDao.insert(
-            createHistory(scheduledTime = day(2).toEpochMillis("08:00"), status = MedicationHistory.STATUS_TAKEN),
-        )
-        time.nowMs = day(4).toEpochMillis("12:00")
-        resolver().resolve()
-        val resolved = autoRows().map { it.scheduledTime }
-        assertTrue(day(2).toEpochMillis("09:00") !in resolved)
-        assertTrue(day(3).toEpochMillis("09:00") in resolved)
-    }
-
-    @Test
-    fun clockWentBack_runIsSkippedAndNothingIsDeleted() = runTest {
-        scheduleDao.seed(daily())
-        time.nowMs = day(10).toEpochMillis("12:00")
-        resolver().resolve()
-        val rows = historyDao.history.toList()
-        val watermark = state.watermark
-
-        time.nowMs = day(3).toEpochMillis("12:00")
-        val result = resolver().resolve()
-
-        assertEquals(ResolveResult.EMPTY, result)
-        assertEquals(rows, historyDao.history)
-        assertEquals(watermark, state.watermark)
-    }
-
-    @Test
-    fun redefine_settlesOldDosesButKeepsRecentOnesPending_thenBumpsResolveFrom() = runTest {
-        scheduleDao.seed(daily())
-        time.nowMs = day(5).toEpochMillis("10:00")
-        val bumpedTo = resolver().redefine(listOf(1))
-
-        assertEquals(time.nowMs, bumpedTo)
-        assertTrue(autoRows().any { it.scheduledTime == day(4).toEpochMillis("08:00") })
-        assertTrue(autoRows().none { it.scheduledTime == day(5).toEpochMillis("08:00") }, "2h old, still loggable")
-        assertEquals(time.nowMs, scheduleDao.schedules.single().resolveFrom)
-    }
-
-    @Test
-    fun deviceTimeZoneChange_redefinesOnlyDeviceFollowingSchedules() = runTest {
-        medicationDao.seed(createMedication(id = 2, timeZoneMode = TimeZoneMode.FIXED, anchorTimeZone = "Asia/Tokyo"))
-        scheduleDao.seed(daily(id = 1), createSchedule(id = 2, medicationId = 2, startDate = mar1.toEpochMillis()))
-        state.timeZoneId = "Etc/GMT+12" // Different from the current device zone
-        time.nowMs = day(5).toEpochMillis("12:00")
-
-        resolver().resolve()
-
-        val local = scheduleDao.schedules.first { it.id == 1 }
-        val fixed = scheduleDao.schedules.first { it.id == 2 }
-        assertEquals(time.nowMs, local.resolveFrom)
-        assertEquals(0L, fixed.resolveFrom)
-        assertEquals(deviceZone.id, state.timeZoneId)
-    }
-
-    @Test
-    fun deviceTimeZoneChange_settlesTheBacklogInTheOldZone() = runTest {
-        val auckland = TimeZone.of("Pacific/Auckland")
-        val utc = TimeZone.of("UTC")
-        deviceZone = utc
-        state.timeZoneId = auckland.id
-        scheduleDao.seed(daily())
-        time.nowMs = day(10).toEpochMillis("12:00")
-
-        resolver().resolve()
-
-        val settled = historyDao.history.map { it.scheduledTime }.toSet()
-        (3..7).forEach { d ->
-            assertTrue(day(d).toEpochMillis("08:00", auckland) in settled, "Day $d in the old zone")
-            assertTrue(day(d).toEpochMillis("08:00", utc) !in settled, "Day $d not in the new zone")
-        }
     }
 
     @Test
@@ -350,6 +254,49 @@ class UnloggedDoseResolverTest {
     }
 
     @Test
+    fun rerunning_neverRecordsADoseTwice_evenAfterATimeZoneChangeOrAClockThatWentBack() = runTest {
+        scheduleDao.seed(daily())
+        time.nowMs = day(10).toEpochMillis("12:00")
+        resolver().resolve()
+        val rows = historyDao.history.toList()
+
+        deviceZone = TimeZone.of("Pacific/Auckland")
+        resolver().resolve()
+        deviceZone = TimeZone.of("America/Anchorage")
+        resolver().resolve()
+        time.nowMs = day(3).toEpochMillis("12:00")
+        resolver().resolve()
+
+        assertEquals(rows.map { it.doseDate }, historyDao.history.map { it.doseDate }.distinct())
+        assertEquals(rows.size, historyDao.history.size)
+    }
+
+    @Test
+    fun undoneDose_isNotRecordedAgain() = runTest {
+        scheduleDao.seed(daily())
+        historyDao.insert(
+            createHistory(scheduledTime = day(2).toEpochMillis("08:00"), status = MedicationHistory.STATUS_UNLOGGED),
+        )
+        time.nowMs = day(4).toEpochMillis("12:00")
+        resolver().resolve()
+        val atDay2 = historyDao.history.single { it.doseDate == day(2) }
+        assertEquals(MedicationHistory.STATUS_UNLOGGED, atDay2.status)
+    }
+
+    @Test
+    fun firstRunAfterTheUpgrade_leavesEverythingBeforeTheOldWatermarkAlone() = runTest {
+        // A dose undone before the upgrade has no row, and the old watermark was already past it.
+        scheduleDao.seed(daily().copy(legacyUntil = day(11)))
+        state.baselineSet = false
+        state.watermark = day(9).toEpochMillis("08:00")
+        time.nowMs = day(10).toEpochMillis("12:00")
+
+        resolver().resolve()
+
+        assertEquals(listOf(day(9)), historyDao.history.map { it.doseDate })
+    }
+
+    @Test
     fun longGap_waitsForConfirmationBeforeWriting() = runTest {
         scheduleDao.seed(daily())
         state.watermark = day(1).toEpochMillis("00:00")
@@ -380,17 +327,7 @@ class UnloggedDoseResolverTest {
         assertTrue(historyDao.history.isEmpty())
         assertEquals(null, state.backfillPendingDays)
         assertEquals(time.nowMs, state.watermark)
-        assertEquals(time.nowMs, scheduleDao.schedules.single().resolveFrom)
-    }
-
-    @Test
-    fun onScheduleCreated_lowersWatermarkToCoverEarlierDosesToday() = runTest {
-        state.watermark = day(5).toEpochMillis("12:00")
-        resolver().onScheduleCreated(day(5).toEpochMillis())
-        assertEquals(day(5).toEpochMillis(), state.watermark)
-
-        resolver().onScheduleCreated(day(6).toEpochMillis())
-        assertEquals(day(5).toEpochMillis(), state.watermark, "Never raised")
+        assertEquals(day(45), scheduleDao.schedules.single().floor?.date)
     }
 
     @Test

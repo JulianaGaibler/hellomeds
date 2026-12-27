@@ -9,7 +9,6 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
-import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -46,7 +45,7 @@ class ReliabilityPreferences(private val dataStore: DataStore<Preferences>) : Re
 
     companion object {
         private val AUTO_RESOLVE_WATERMARK = longPreferencesKey("auto_resolve_watermark")
-        private val LAST_SEEN_TIME_ZONE_ID = stringPreferencesKey("last_seen_time_zone_id")
+        private val DOSE_DATE_BASELINE = booleanPreferencesKey("dose_date_baseline")
         private val LAST_RECONCILIATION_TIMESTAMP =
             longPreferencesKey("last_reconciliation_timestamp")
         private val EXACT_ALARMS_DISABLED = booleanPreferencesKey("exact_alarms_disabled")
@@ -101,10 +100,10 @@ class ReliabilityPreferences(private val dataStore: DataStore<Preferences>) : Re
         dataStore.edit { it[AUTO_RESOLVE_WATERMARK] = value }
     }
 
-    override suspend fun getLastSeenTimeZoneId(): String? = dataStore.data.first()[LAST_SEEN_TIME_ZONE_ID]
+    override suspend fun isDoseDateBaselineSet(): Boolean = dataStore.data.first()[DOSE_DATE_BASELINE] ?: false
 
-    override suspend fun setLastSeenTimeZoneId(id: String) {
-        dataStore.edit { it[LAST_SEEN_TIME_ZONE_ID] = id }
+    override suspend fun setDoseDateBaselineSet() {
+        dataStore.edit { it[DOSE_DATE_BASELINE] = true }
     }
 
     override suspend fun addAwaySummary(skipped: Int, taken: Int) {

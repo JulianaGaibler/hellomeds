@@ -10,6 +10,7 @@ import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 import me.juliana.hellomeds.data.database.entities.Schedule
+import me.juliana.hellomeds.data.database.entities.ScheduleRevision
 import me.juliana.hellomeds.data.util.startOfDayMillis
 
 @Dao
@@ -23,13 +24,29 @@ interface ScheduleDao {
     @Delete
     suspend fun delete(schedule: Schedule)
 
-    @Query("SELECT * FROM schedules")
+    @Query("SELECT * FROM schedules WHERE deletedAt IS NULL")
     fun getAll(): Flow<List<Schedule>>
+
+    /** Every schedule, including archived and deleted ones, whose past doses still show. */
+    @Query("SELECT * FROM schedules")
+    suspend fun getAllForProjection(): List<Schedule>
+
+    @Query("SELECT * FROM schedules")
+    fun observeAllForProjection(): Flow<List<Schedule>>
+
+    @Insert
+    suspend fun insertRevision(revision: ScheduleRevision): Long
+
+    @Query("SELECT * FROM schedule_revisions")
+    suspend fun getRevisions(): List<ScheduleRevision>
+
+    @Query("SELECT * FROM schedule_revisions")
+    fun observeRevisions(): Flow<List<ScheduleRevision>>
 
     @Query("SELECT * FROM schedules WHERE id = :id")
     fun getById(id: Int): Flow<Schedule?>
 
-    @Query("SELECT * FROM schedules WHERE medicationId = :medicationId")
+    @Query("SELECT * FROM schedules WHERE medicationId = :medicationId AND deletedAt IS NULL")
     fun getByMedicationId(medicationId: Int): Flow<List<Schedule>>
 
     /**
@@ -49,13 +66,4 @@ interface ScheduleDao {
 
     @Query("SELECT * FROM schedules WHERE isArchived = 0")
     fun observeNonArchived(): Flow<List<Schedule>>
-
-    @Query("UPDATE schedules SET resolveFrom = :resolveFrom WHERE id IN (:ids) AND resolveFrom < :resolveFrom")
-    suspend fun bumpResolveFrom(ids: List<Int>, resolveFrom: Long)
-
-    @Query("UPDATE schedules SET isArchived = 1 WHERE id = :id")
-    suspend fun archive(id: Int)
-
-    @Query("UPDATE schedules SET isArchived = 0 WHERE id = :id")
-    suspend fun unarchive(id: Int)
 }

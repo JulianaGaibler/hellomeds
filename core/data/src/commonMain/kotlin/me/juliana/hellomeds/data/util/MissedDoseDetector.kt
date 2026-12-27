@@ -63,10 +63,10 @@ class MissedDoseDetector(
      */
     fun missedDoses(): Flow<List<MissedDose>> = combine(
         historyDao.getAll(),
-        scheduleDao.getActive(),
+        combine(scheduleDao.observeAllForProjection(), scheduleDao.observeRevisions(), ::Pair),
         medicationDao.getActive(),
         reliabilityPrefs.lastReconciliationTimestamp,
-    ) { history, schedules, medications, lastAcked ->
+    ) { history, (schedules, revisions), medications, lastAcked ->
         val now = timeProvider.nowMillis()
         val maxLookback = now - MAX_LOOKBACK_MS
         val windowStart = if (lastAcked == null) maxLookback else maxOf(lastAcked, maxLookback)
@@ -80,6 +80,7 @@ class MissedDoseDetector(
             windowEnd,
             history,
             medMap,
+            revisions = revisions,
         )
 
         events

@@ -16,6 +16,7 @@ import me.juliana.hellomeds.data.dao.ImportanceLabelDao
 import me.juliana.hellomeds.data.dao.MedicationDao
 import me.juliana.hellomeds.data.dao.MedicationHistoryDao
 import me.juliana.hellomeds.data.model.NotificationSession
+import me.juliana.hellomeds.data.database.entities.MedicationHistory
 import me.juliana.hellomeds.data.model.ProjectedEvent
 import me.juliana.hellomeds.data.model.SessionType
 import me.juliana.hellomeds.data.model.enums.LockScreenVisibility
@@ -73,17 +74,15 @@ class MissedDoseProcessor(
 
             // Pre-flight history re-check: getPendingEventsSince() above returned
             // an unlocked snapshot; a concurrent in-app markAsTaken may have
-            // committed since. findByCompositeKey hits the same unique index
+            // committed since. findByDose hits the same unique index
             // markAsTaken writes against, so any committed TAKEN/SKIPPED row
             // is observed here. If markAsTaken commits AFTER this check but
             // before handleNewEvents posts, its own reconcile() →
             // cleanupCompletedSessions() dismisses the phantom.
             val stillPending = unhandledEvents.filter { event ->
-                historyDao.findByCompositeKey(
-                    event.medicationId,
-                    event.scheduleId,
-                    event.scheduledTime,
-                ) == null
+                val date = event.doseDate ?: return@filter true
+                val status = historyDao.findByDose(event.scheduleId, date)?.status
+                status == null || status == MedicationHistory.STATUS_UNLOGGED
             }
             AppLogger.d(
                 TAG,

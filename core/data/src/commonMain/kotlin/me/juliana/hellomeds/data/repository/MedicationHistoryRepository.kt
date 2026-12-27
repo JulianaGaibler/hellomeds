@@ -20,6 +20,7 @@ import me.juliana.hellomeds.data.interfaces.ScheduleReconciler
 import me.juliana.hellomeds.data.model.ProjectedEvent
 import me.juliana.hellomeds.data.model.ProjectedEventWithMedication
 import me.juliana.hellomeds.data.model.TrackingDayEvents
+import me.juliana.hellomeds.data.service.DoseRecorder
 import me.juliana.hellomeds.data.service.ScheduleProjector
 import me.juliana.hellomeds.data.util.AppLogger
 import me.juliana.hellomeds.data.util.TransactionRunner
@@ -45,347 +46,84 @@ class MedicationHistoryRepository(
     private val clock: Clock = Clock.System,
 ) {
 
+    private val recorder = DoseRecorder(historyDao, stockTrackingRepository)
+
     /**
-     * Mark a projected event as taken. Creates a MedicationHistory record
-     * and records stock consumption atomically.
+     * Mark a projected event as taken. A dose the app already recorded as taken keeps its time and
+     * amount unless [takenTime] is given.
      */
-    suspend fun markAsTaken(
-        event: ProjectedEvent,
-        actualDose: Double,
-        takenTime: Long = clock.now().toEpochMilliseconds(),
-    ): Int {
-        AppLogger.d(
-            TAG,
-            "markAsTaken: scheduleId=${event.scheduleId}, scheduledTime=${event.scheduledTime}, " +
-                "ctx=${kotlin.coroutines.coroutineContext}",
-        )
+    suspend fun markAsTaken(event: ProjectedEvent, actualDose: Double, takenTime: Long? = null): Int {
+        AppLogger.d(TAG, "markAsTaken: scheduleId=${event.scheduleId}, doseDate=${event.doseDate}")
 
         return transactionRunner.run {
-            // Check for existing record to prevent duplicates
-            val existingId = historyDao.findByCompositeKey(
-                event.medicationId,
-                event.scheduleId,
-                event.scheduledTime,
-            )
-
-            val historyId = if (existingId != null) {
-                historyDao.updateStatusAndDose(
-                    existingId,
-                    MedicationHistory.STATUS_TAKEN,
-                    actualDose,
-                    takenTime,
-                )
-                AppLogger.i(TAG, "markAsTaken: Updated existing record id=$existingId")
-                existingId
-            } else {
-                val history = MedicationHistory(
-                    medicationId = event.medicationId,
-                    scheduleId = event.scheduleId,
-                    scheduledTime = event.scheduledTime,
-                    takenTime = takenTime,
-                    scheduledDose = event.dose,
-                    actualDose = actualDose,
-                    status = MedicationHistory.STATUS_TAKEN,
-                )
-                val id = historyDao.insert(history).toInt()
-                AppLogger.i(TAG, "markAsTaken: Created history record id=$id")
-                id
+            val existing = recorder.find(event)
+            val automatic = existing?.takeIf {
+                takenTime == null && it.status == MedicationHistory.STATUS_AUTO_TAKEN
             }
-
-            // Record or update stock consumption. takenTime, not "now", must drive the
-            // ledger timestamp so backdated logs stay on the correct calendar day in the graph.
-            try {
-                if (existingId != null) {
-                    // Update path: adjust existing stock record if present
-                    val existingAdj = stockTrackingRepository.getAdjustmentByHistoryId(historyId)
-                    if (existingAdj != null) {
-                        stockTrackingRepository.updateAdjustment(existingAdj.id, -actualDose, takenTime)
-                    } else {
-                        stockTrackingRepository.recordDoseConsumption(
-                            medicationId = event.medicationId,
-                            historyId = historyId,
-                            doseQuantity = actualDose,
-                            takenTime = takenTime,
-                        )
-                    }
-                } else {
-                    // Insert path: create new stock record
-                    stockTrackingRepository.recordDoseConsumption(
-                        medicationId = event.medicationId,
-                        historyId = historyId,
-                        doseQuantity = actualDose,
-                        takenTime = takenTime,
-                    )
-                }
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Failed to record stock adjustment", e)
-            }
-
-            historyId
-        }.also {
-            reconciler.reconcile()
-            try {
-                lowStockNotifier.checkAndNotify(event.medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-            }
-            try {
-                depletionReminderNotifier.checkAndNotify(event.medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
-            }
-        }
-    }
-
-    /**
-     * Mark a projected event as skipped. Creates a MedicationHistory record.
-     */
-    suspend fun markAsSkipped(event: ProjectedEvent) {
-        AppLogger.d(
-            TAG,
-            "markAsSkipped: scheduleId=${event.scheduleId}, scheduledTime=${event.scheduledTime}",
-        )
-
-        transactionRunner.run {
-            val existingId = historyDao.findByCompositeKey(
-                event.medicationId,
-                event.scheduleId,
-                event.scheduledTime,
-            )
-
-            if (existingId != null) {
-                historyDao.updateStatusToSkipped(existingId, MedicationHistory.STATUS_SKIPPED)
-                // Reverse any stock adjustment from a previous TAKEN status
-                try {
-                    stockTrackingRepository.reverseStockAdjustment(existingId)
-                } catch (e: Exception) {
-                    AppLogger.e(TAG, "Failed to reverse stock on skip update", e)
-                }
-                AppLogger.i(TAG, "markAsSkipped: Updated existing record id=$existingId")
-            } else {
-                val history = MedicationHistory(
-                    medicationId = event.medicationId,
-                    scheduleId = event.scheduleId,
-                    scheduledTime = event.scheduledTime,
-                    scheduledDose = event.dose,
-                    status = MedicationHistory.STATUS_SKIPPED,
-                )
-                val id = historyDao.insert(history)
-                AppLogger.i(TAG, "markAsSkipped: Created history record id=$id")
-            }
-        }
-        reconciler.reconcile()
-    }
-
-    /**
-     * Mark a projected event as taken using an existing history record (edit case).
-     * Updates the history record and adjusts stock.
-     */
-    suspend fun updateTaken(historyId: Int, actualDose: Double, takenTime: Long) {
-        val medicationId = transactionRunner.run {
-            val existing = historyDao.getByIdSync(historyId) ?: return@run null
-
-            val updated = existing.copy(
+            recorder.record(
+                event = event,
                 status = MedicationHistory.STATUS_TAKEN,
-                takenTime = takenTime,
-                actualDose = actualDose,
+                takenTime = automatic?.takenTime ?: takenTime ?: clock.now().toEpochMilliseconds(),
+                actualDose = automatic?.actualDose ?: actualDose,
             )
-            historyDao.update(updated)
-
-            // Update stock adjustment. Keep ledger timestamp in sync with the edited
-            // takenTime so the stock graph re-buckets to the correct calendar day.
-            try {
-                val existingAdj = stockTrackingRepository.getAdjustmentByHistoryId(historyId)
-                if (existingAdj != null) {
-                    stockTrackingRepository.updateAdjustment(existingAdj.id, -actualDose, takenTime)
-                } else {
-                    stockTrackingRepository.recordDoseConsumption(
-                        medicationId = existing.medicationId,
-                        historyId = historyId,
-                        doseQuantity = actualDose,
-                        takenTime = takenTime,
-                    )
-                }
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Failed to update stock adjustment", e)
-            }
-
-            existing.medicationId
-        }
-        reconciler.reconcile()
-        if (medicationId != null) {
-            try {
-                lowStockNotifier.checkAndNotify(medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-            }
-            try {
-                depletionReminderNotifier.checkAndNotify(medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
-            }
-        }
+        }.also { afterWrite(event.medicationId) }
     }
 
-    /**
-     * Update an existing history record to skipped status.
-     */
-    suspend fun updateSkipped(historyId: Int) {
-        val medicationId = transactionRunner.run {
-            val existing = historyDao.getByIdSync(historyId) ?: return@run null
-
-            val updated = existing.copy(
-                status = MedicationHistory.STATUS_SKIPPED,
-                takenTime = null,
-                actualDose = null,
-            )
-            historyDao.update(updated)
-
-            // Reverse any stock adjustment
-            try {
-                stockTrackingRepository.reverseStockAdjustment(historyId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Failed to reverse stock adjustment", e)
-            }
-
-            existing.medicationId
-        }
-        reconciler.reconcile()
-        if (medicationId != null) {
-            try {
-                lowStockNotifier.checkAndNotify(medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-            }
-            try {
-                depletionReminderNotifier.checkAndNotify(medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
-            }
-        }
+    /** Mark a projected event as skipped. */
+    suspend fun markAsSkipped(event: ProjectedEvent) {
+        AppLogger.d(TAG, "markAsSkipped: scheduleId=${event.scheduleId}, doseDate=${event.doseDate}")
+        transactionRunner.run { recorder.record(event, MedicationHistory.STATUS_SKIPPED) }
+        afterWrite(event.medicationId)
     }
 
+    /** Edit an existing record to taken. */
+    suspend fun updateTaken(historyId: Int, actualDose: Double, takenTime: Long) =
+        rewrite(historyId, MedicationHistory.STATUS_TAKEN, takenTime, actualDose)
+
+    /** Edit an existing record to skipped. */
+    suspend fun updateSkipped(historyId: Int) = rewrite(historyId, MedicationHistory.STATUS_SKIPPED)
+
     /**
-     * Delete a history record (revert to pending).
-     * Reverses any stock adjustments.
+     * Undo a logged dose. The row stays as [MedicationHistory.STATUS_UNLOGGED], so the dose shows
+     * as not logged and is never recorded automatically again.
      */
-    suspend fun deleteHistoryRecord(historyId: Int) {
+    suspend fun deleteHistoryRecord(historyId: Int) = rewrite(historyId, MedicationHistory.STATUS_UNLOGGED)
+
+    /** Undo by event, which survives a stale record id held by a long-lived dialog. */
+    suspend fun deleteHistoryRecord(event: ProjectedEvent) {
+        val record = transactionRunner.run { recorder.find(event) }
+        if (record == null) {
+            AppLogger.w(TAG, "deleteHistoryRecord: nothing logged for scheduleId=${event.scheduleId}")
+            return
+        }
+        deleteHistoryRecord(record.id)
+    }
+
+    private suspend fun rewrite(historyId: Int, status: String, takenTime: Long? = null, actualDose: Double? = null) {
         val medicationId = transactionRunner.run {
-            val record = historyDao.getByIdSync(historyId)
-            if (record == null) {
-                AppLogger.e(TAG, "deleteHistoryRecord: historyId=$historyId not found — silent no-op")
+            val existing = historyDao.getByIdSync(historyId)
+            if (existing == null) {
+                AppLogger.e(TAG, "History $historyId not found, nothing changed")
                 return@run null
             }
-
-            if (record.scheduleId != null && record.scheduledTime != null) {
-                // Scheduled medication: clean up all duplicates and reverse all stock
-                val allDuplicates = historyDao.getAllByCompositeKey(
-                    record.medicationId,
-                    record.scheduleId,
-                    record.scheduledTime,
-                )
-                for (dup in allDuplicates) {
-                    try {
-                        stockTrackingRepository.reverseStockAdjustment(dup.id)
-                    } catch (e: Exception) {
-                        AppLogger.e(TAG, "Failed to reverse stock for duplicate id=${dup.id}", e)
-                    }
-                }
-                historyDao.deleteByCompositeKey(
-                    record.medicationId,
-                    record.scheduleId,
-                    record.scheduledTime,
-                )
-                AppLogger.i(
-                    TAG,
-                    "deleteHistoryRecord: Deleted ${allDuplicates.size} record(s) by composite key",
-                )
-            } else {
-                // As-needed (PRN) medication: no composite key, delete by ID
-                try {
-                    stockTrackingRepository.reverseStockAdjustment(record.id)
-                } catch (e: Exception) {
-                    AppLogger.e(TAG, "Failed to reverse stock adjustment on delete", e)
-                }
-                historyDao.deleteById(record.id)
-                AppLogger.i(TAG, "deleteHistoryRecord: Deleted history id=${record.id}")
-            }
-
-            record.medicationId
-        }
-        reconciler.reconcile()
-        if (medicationId != null) {
-            try {
-                lowStockNotifier.checkAndNotify(medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-            }
-            try {
-                depletionReminderNotifier.checkAndNotify(medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
-            }
-        }
+            historyDao.update(existing.copy(status = status, takenTime = takenTime, actualDose = actualDose))
+            recorder.syncStock(existing.medicationId, historyId, takenTime, actualDose)
+            existing.medicationId
+        } ?: return
+        afterWrite(medicationId)
     }
 
-    /**
-     * Delete the history record(s) for a projected event (revert to pending).
-     *
-     * For scheduled events, deletes by composite key `(medicationId, scheduleId,
-     * scheduledTime)`, which is robust against a stale `event.historyRecord?.id`
-     * captured by a long-lived dialog. For PRN events (`scheduleId == 0`),
-     * falls back to id-based delete.
-     */
-    suspend fun deleteHistoryRecord(event: ProjectedEvent) {
-        if (event.isScheduled) {
-            val medicationId = event.medicationId
-            val scheduleId = event.scheduleId
-            val scheduledTime = event.scheduledTime
-
-            transactionRunner.run {
-                val allDuplicates = historyDao.getAllByCompositeKey(
-                    medicationId,
-                    scheduleId,
-                    scheduledTime,
-                )
-                if (allDuplicates.isEmpty()) {
-                    AppLogger.w(
-                        TAG,
-                        "deleteHistoryRecord(event): no rows for med=$medicationId schedule=$scheduleId time=$scheduledTime",
-                    )
-                    return@run
-                }
-                for (dup in allDuplicates) {
-                    try {
-                        stockTrackingRepository.reverseStockAdjustment(dup.id)
-                    } catch (e: Exception) {
-                        AppLogger.e(TAG, "Failed to reverse stock for duplicate id=${dup.id}", e)
-                    }
-                }
-                historyDao.deleteByCompositeKey(medicationId, scheduleId, scheduledTime)
-                AppLogger.i(
-                    TAG,
-                    "deleteHistoryRecord(event): deleted ${allDuplicates.size} record(s) by composite key",
-                )
-            }
-            reconciler.reconcile()
-            try {
-                lowStockNotifier.checkAndNotify(medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-            }
-            try {
-                depletionReminderNotifier.checkAndNotify(medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
-            }
-        } else {
-            val id = event.historyRecord?.id
-            if (id == null) {
-                AppLogger.w(TAG, "deleteHistoryRecord(event): PRN event has no historyRecord.id — skipping")
-                return
-            }
-            deleteHistoryRecord(id)
+    private suspend fun afterWrite(medicationId: Int) {
+        reconciler.reconcile()
+        try {
+            lowStockNotifier.checkAndNotify(medicationId)
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
+        }
+        try {
+            depletionReminderNotifier.checkAndNotify(medicationId)
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
         }
     }
 
@@ -425,101 +163,91 @@ class MedicationHistoryRepository(
 
             AppLogger.i(TAG, "createManualDose: Created manual history id=$id")
             id
-        }.also {
-            reconciler.reconcile()
-            try {
-                lowStockNotifier.checkAndNotify(medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-            }
-            try {
-                depletionReminderNotifier.checkAndNotify(medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
-            }
-        }
+        }.also { afterWrite(medicationId) }
     }
 
     /**
-     * Get projected events for a specific date with medication information,
-     * split into pending/taken/skipped/overdue lists for the tracking UI.
+     * The doses of a date, with medication information, split for the tracking UI.
      *
-     * When [isToday] is true, also looks back 24h for pending events that the user
-     * hasn't acted on yet (cross-midnight carry-forward). These appear in the
-     * [TrackingDayEvents.overdue] list so the UI can display them separately.
+     * Scheduled doses belong to their dose date. When [isToday] is true the list also has any
+     * other dose already due or timed today (a medication fixed to a zone ahead), and pending
+     * doses of the last 24h move to [TrackingDayEvents.overdue].
      */
     fun getEventsForDateWithMedication(date: LocalDate, isToday: Boolean = false): Flow<TrackingDayEvents> {
         val tz = TimeZone.currentSystemDefault()
         val startOfDay = date.atStartOfDayIn(tz).toEpochMilliseconds()
         val endOfDay = date.plus(1, DateTimeUnit.DAY).atStartOfDayIn(tz).toEpochMilliseconds()
 
-        // Widen query window to include overdue events from the previous 24h
-        val overdueWindowStart = if (isToday) startOfDay - (24 * 60 * 60 * 1000L) else startOfDay
+        val windowStart = startOfDay - DAY_MS
+        val windowEnd = endOfDay + DAY_MS
+
+        val definitions = combine(
+            scheduleDao.observeAllForProjection(),
+            scheduleDao.observeRevisions(),
+            ::Pair,
+        )
 
         return combine(
-            historyDao.getInTimeRange(overdueWindowStart, endOfDay),
-            medicationDao.getActive(),
-            // Include ended courses: their past days had real doses (generation stops at endDate).
-            scheduleDao.observeNonArchived(),
-        ) { history, medications, schedules ->
+            historyDao.getInTimeRange(windowStart - DAY_MS, windowEnd + DAY_MS),
+            medicationDao.getAll(),
+            definitions,
+        ) { history, medications, (schedules, revisions) ->
             val medicationMap = medications.associateBy { it.id }
 
-            // Generate projected events for the full window (including overdue lookback)
             val projected = projector.projectEventsWithHistory(
-                schedules,
-                overdueWindowStart,
-                endOfDay,
-                history,
-                medicationMap,
+                schedules = schedules,
+                startTime = windowStart,
+                endTime = windowEnd,
+                history = history,
+                medications = medicationMap,
+                deviceZone = tz,
+                revisions = revisions,
             )
+            fun ProjectedEvent.timedToday() = scheduledTime >= startOfDay && scheduledTime < endOfDay
 
-            // Split projected events: today's events vs overdue carry-forward
-            val todayEvents = projected.filter { it.scheduledTime in startOfDay until endOfDay }
+            val todayEvents = projected.filter { event ->
+                val doseDate = event.doseDate ?: return@filter event.timedToday()
+                doseDate == date || (isToday && doseDate > date && event.scheduledTime < endOfDay)
+            }
             val overdueEvents = if (isToday) {
-                projected.filter { it.scheduledTime in overdueWindowStart until startOfDay && it.isPending }
+                projected.filter { event ->
+                    event.isPending &&
+                        event.scheduledTime >= windowStart &&
+                        event.scheduledTime < endOfDay &&
+                        (event.doseDate?.let { it < date } ?: false)
+                }
             } else {
                 emptyList()
             }
 
-            // Also include as-needed history records (no scheduleId) for today
-            val asNeededHistory = history.filter {
-                it.scheduleId == null &&
-                    (it.takenTime ?: it.createdAt) in startOfDay until endOfDay
+            // As-needed records have no slot, so the projector leaves them out.
+            val asNeededEvents = history
+                .filter {
+                    it.scheduledTime == null &&
+                        it.status != MedicationHistory.STATUS_UNLOGGED &&
+                        (it.takenTime ?: it.createdAt) in startOfDay until endOfDay
+                }
+                .map { record ->
+                    ProjectedEvent(
+                        scheduleId = 0,
+                        medicationId = record.medicationId,
+                        scheduledTime = record.takenTime ?: record.createdAt,
+                        dose = record.actualDose ?: record.scheduledDose,
+                        historyRecord = record,
+                    )
+                }
+
+            fun List<ProjectedEvent>.withMedication() = mapNotNull { event ->
+                medicationMap[event.medicationId]?.let { ProjectedEventWithMedication(event, it) }
             }
+            val all = (todayEvents + asNeededEvents).withMedication()
 
-            val allWithMedication = mutableListOf<ProjectedEventWithMedication>()
-
-            // Add projected events for today (scheduled + already acted upon)
-            for (event in todayEvents) {
-                val medication = medicationMap[event.medicationId] ?: continue
-                allWithMedication.add(ProjectedEventWithMedication(event, medication))
-            }
-
-            // Add as-needed history as "events" with dummy projection
-            for (record in asNeededHistory) {
-                val medication = medicationMap[record.medicationId] ?: continue
-                val dummyEvent = ProjectedEvent(
-                    scheduleId = 0,
-                    medicationId = record.medicationId,
-                    scheduledTime = record.takenTime ?: record.createdAt,
-                    dose = record.actualDose ?: record.scheduledDose,
-                    historyRecord = record,
-                )
-                allWithMedication.add(ProjectedEventWithMedication(dummyEvent, medication))
-            }
-
-            // Build overdue list with medication info
-            val overdueWithMedication = overdueEvents.mapNotNull { event ->
-                val medication = medicationMap[event.medicationId] ?: return@mapNotNull null
-                ProjectedEventWithMedication(event, medication)
-            }
-
-            // Split today's events into categories
-            val pending = allWithMedication.filter { it.event.isPending }
-            val taken = allWithMedication.filter { it.event.isTaken }
-            val skipped = allWithMedication.filter { it.event.isSkipped }
-
-            TrackingDayEvents(pending, taken, skipped, overdueWithMedication)
+            TrackingDayEvents(
+                pending = all.filter { it.event.isPending || it.event.isNotLogged },
+                taken = all.filter { it.event.isTaken },
+                skipped = all.filter { it.event.isSkipped },
+                overdue = overdueEvents.withMedication(),
+            )
         }
     }
 
@@ -537,5 +265,6 @@ class MedicationHistoryRepository(
 
     companion object {
         private const val TAG = "MedicationHistoryRepo"
+        private const val DAY_MS = 24L * 60 * 60 * 1000L
     }
 }

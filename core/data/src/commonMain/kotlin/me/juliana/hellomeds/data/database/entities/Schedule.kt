@@ -3,11 +3,12 @@
 
 package me.juliana.hellomeds.data.database.entities
 
-import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import me.juliana.hellomeds.data.model.enums.FrequencyType
 import me.juliana.hellomeds.data.util.currentTimeMillis
@@ -42,14 +43,19 @@ data class Schedule(
     val isArchived: Boolean = false,
     val originTimeZone: String? = null, // IANA timezone ID captured at creation (e.g., "America/New_York")
     val createdAt: Long = currentTimeMillis(),
+    /** First dose date of the current definition. Null means no earlier definition exists. */
+    val fromDate: LocalDate? = null,
     /**
-     * Earliest `scheduledTime` that `UnloggedDoseResolver` may auto-resolve for this
-     * schedule. Bumped when the past projection changes (timing, timezone or cycle edits,
-     * backup import) so re-projected events are not mistaken for unlogged doses. 0 means
-     * unset, and `ScheduleRepository` fills it on insert.
+     * Unlogged doses before this local date and time are never auto-recorded, and are hidden
+     * once they are a day old. Raised when history is cleared, ignored or imported.
      */
-    @ColumnInfo(defaultValue = "0")
-    val resolveFrom: Long = 0,
+    val floor: LocalDateTime? = null,
+    /** Doses of the current definition before this local date and time are never auto-recorded. */
+    val autoFrom: LocalDateTime? = null,
+    /** Set when the user deletes the schedule. The row stays for the doses of past days. */
+    val deletedAt: Long? = null,
+    /** Dose dates before this were derived by the upgrade and also match records by time. */
+    val legacyUntil: LocalDate? = null,
 ) {
     /**
      * Returns true if the schedule is effectively archived.
@@ -77,6 +83,11 @@ data class Schedule(
     /** The zone `startDate` and `endDate` were stored in as local midnight. */
     fun dateZone(fallback: TimeZone = TimeZone.currentSystemDefault()): TimeZone =
         originTimeZone?.let { runCatching { TimeZone.of(it) }.getOrNull() } ?: fallback
+
+    /** True when changing from [old] to this changes what some day expects. */
+    fun definitionDiffersFrom(old: Schedule): Boolean = timingDiffersFrom(old) ||
+        dose != old.dose ||
+        isArchived != old.isArchived
 
     /**
      * True when changing from [old] to this alters which past instants this schedule

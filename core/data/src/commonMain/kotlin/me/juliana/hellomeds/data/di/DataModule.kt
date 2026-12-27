@@ -14,6 +14,7 @@ import me.juliana.hellomeds.data.database.migrations.MIGRATION_3_4
 import me.juliana.hellomeds.data.database.migrations.MIGRATION_4_5
 import me.juliana.hellomeds.data.database.migrations.MIGRATION_5_6
 import me.juliana.hellomeds.data.database.migrations.MIGRATION_6_7
+import me.juliana.hellomeds.data.database.migrations.Migration7To8
 import me.juliana.hellomeds.data.database.seedDefaultImportanceLabels
 import me.juliana.hellomeds.data.interfaces.StockContainerAnchor
 import me.juliana.hellomeds.data.repository.ImportanceLabelRepository
@@ -23,6 +24,8 @@ import me.juliana.hellomeds.data.repository.ScheduleRepository
 import me.juliana.hellomeds.data.repository.StockTrackingRepository
 import me.juliana.hellomeds.data.service.MedicationDataClearer
 import me.juliana.hellomeds.data.service.CycleTransitionPlanner
+import me.juliana.hellomeds.data.service.DoseRecorder
+import me.juliana.hellomeds.data.service.ScheduleEditor
 import me.juliana.hellomeds.data.service.ScheduleProjector
 import me.juliana.hellomeds.data.preferences.ReliabilityPreferences
 import me.juliana.hellomeds.data.service.StockPredictionEngine
@@ -58,7 +61,7 @@ val dataModule = module {
         val guard = get<DatabaseSchemaGuard>()
         if (guard.isDowngrade()) throw DatabaseDowngradeException()
         val builder = get<RoomDatabase.Builder<AppDatabase>>()
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, Migration7To8())
         configureEncryptedDriver(builder, get<DatabaseKeyManager>())
             .build()
             .also { db ->
@@ -144,8 +147,10 @@ val dataModule = module {
     }
 
     // Repositories (param counts match constructors)
+    single { DoseRecorder(get(), get()) }
+    single { ScheduleEditor(get(), get(), get(), get(), get(), get(), get(), get()) }
     single { MedicationRepository(get(), get(), get(), get(), get()) } // 5 params
-    single { ScheduleRepository(get(), get(), get(), get(), get()) } // 5 params
+    single { ScheduleRepository(get(), get(), get(), get()) }
     single {
         MedicationHistoryRepository(
             get(),

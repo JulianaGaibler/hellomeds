@@ -71,12 +71,7 @@ class NotificationActionHandler(
                 "Processing $action action for ${scheduleIds.size} schedules at time $scheduledTime",
             )
 
-            val tolerance = 60_000L
-            val events = projector.projectEvents(scheduledTime - tolerance, scheduledTime + tolerance)
-            val matchingEvents = events.filter { event ->
-                event.scheduleId in scheduleIds &&
-                    kotlin.math.abs(event.scheduledTime - scheduledTime) < tolerance
-            }
+            val matchingEvents = projector.eventsForAction(scheduledTime, scheduleIds.toList())
 
             when (action) {
                 "TAKEN" -> {
@@ -112,10 +107,9 @@ class NotificationActionHandler(
     }
 
     private suspend fun handleTaken(events: List<ProjectedEvent>) {
-        val now = timeProvider.nowMillis()
         events.forEach { event ->
             if (event.isActionable) {
-                historyRepo.markAsTaken(event, event.dose, now)
+                historyRepo.markAsTaken(event, event.dose)
                 Log.d(TAG, "Marked event schedule=${event.scheduleId} as taken")
             }
         }

@@ -96,7 +96,7 @@ class NotificationActionHandlerConcurrencyTest {
             val markAsTakenCount = AtomicInteger(0)
             val projectEventsCount = AtomicInteger(0)
 
-            coEvery { projector.projectEvents(any(), any()) } coAnswers {
+            coEvery { projector.eventsForAction(any(), any()) } coAnswers {
                 if (projectEventsCount.incrementAndGet() == 1) {
                     lockHeld.complete(Unit)
                     releaseLock.await()

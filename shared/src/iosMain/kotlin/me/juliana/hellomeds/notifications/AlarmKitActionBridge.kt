@@ -88,12 +88,11 @@ fun handleAlarmTaken(slotTimeMs: Long, scheduleIds: String) {
         val sessionManager = koin.get<IOSNotificationSessionManager>()
         val reconciler = koin.get<ScheduleReconciler>()
 
-        val events = projector.getActionableEventsAtTime(slotTimeMs)
-        val now = Clock.System.now().toEpochMilliseconds()
+        val events = projector.eventsForAction(slotTimeMs, ids.toList())
 
         for (event in events) {
             if (event.scheduleId in ids) {
-                historyRepo.markAsTaken(event, event.dose, now)
+                historyRepo.markAsTaken(event, event.dose)
                 AppLogger.d(TAG, "Marked schedule=${event.scheduleId} as taken")
             }
         }
@@ -208,7 +207,7 @@ fun handleAlarmSkipped(slotTimeMs: Long, scheduleIds: String) {
         val sessionManager = koin.get<IOSNotificationSessionManager>()
         val reconciler = koin.get<ScheduleReconciler>()
 
-        val events = projector.getActionableEventsAtTime(slotTimeMs)
+        val events = projector.eventsForAction(slotTimeMs, ids.toList())
 
         for (event in events) {
             if (event.scheduleId in ids) {

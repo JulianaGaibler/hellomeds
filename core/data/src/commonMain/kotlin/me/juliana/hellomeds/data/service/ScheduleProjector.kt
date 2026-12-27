@@ -11,6 +11,7 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.daysUntil
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
@@ -21,6 +22,7 @@ import me.juliana.hellomeds.data.dao.ScheduleDao
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.database.entities.MedicationHistory
 import me.juliana.hellomeds.data.database.entities.Schedule
+import me.juliana.hellomeds.data.database.entities.ScheduleRevision
 import me.juliana.hellomeds.data.model.ProjectedEvent
 import me.juliana.hellomeds.data.model.enums.CycleType
 import me.juliana.hellomeds.data.model.enums.FrequencyType
@@ -39,9 +41,8 @@ import kotlin.time.Instant
  * origin timezone (FIXED mode). Callers can pass the device zone to project the past as the
  * user lived it, which the resolver needs after the device zone changed.
  *
- * Unlogged events before `Schedule.resolveFrom` that are older than
- * [UnloggedDoseResolver.RESOLVE_AFTER_MS] are left out. The resolver never settles them, so
- * they would otherwise show as unlogged forever. Newer ones stay so they can still be logged.
+ * Unlogged events before `Schedule.floor` that are older than
+ * [UnloggedDoseResolver.RESOLVE_AFTER_MS] are left out, because the user asked to drop them.
  */
 class ScheduleProjector(
     private val scheduleDao: ScheduleDao,
@@ -51,6 +52,8 @@ class ScheduleProjector(
 ) {
 
     companion object {
+        private const val LEGACY_MATCH_MS = 12 * 60 * 60 * 1000L
+
         /** Maximum lookback for catch-up processing when an alarm fires late. */
         const val MAX_CATCH_UP_LOOKBACK_MS = 4 * 60 * 60 * 1000L // 4 hours
 
@@ -67,45 +70,60 @@ class ScheduleProjector(
         )
     }
 
-    /**
-     * Project all events for non-archived schedules within a time range.
-     * Each event is annotated with its history record (if acted upon).
-     * Cycle masking is applied automatically using medications from the database.
-     *
-     * Schedules whose end date has passed are included: generation is bounded by
-     * `endDate`, so they contribute only their real past events and nothing in the future.
-     */
+    /** Events whose time is in `[startTime, endTime)`. */
     suspend fun projectEvents(startTime: Long, endTime: Long): List<ProjectedEvent> {
-        val schedules = scheduleDao.getNonArchived()
-        return projectEventsForSchedules(schedules, startTime, endTime)
+        val (fromDate, toDate) = dateRange(startTime, endTime)
+        return projectEventsWithHistory(
+            schedules = scheduleDao.getAllForProjection(),
+            startTime = startTime,
+            endTime = endTime,
+            history = historyDao.getForProjection(fromDate, toDate, startTime, endTime),
+            medications = medicationDao.getAllSuspend().associateBy { it.id },
+            revisions = scheduleDao.getRevisions(),
+        )
     }
 
     /**
-     * Project events for specific schedules within a time range.
-     * Fetches medications for cycle masking automatically.
+     * The doses a Take or Skip from a notification applies to: those at [scheduledTime], and for
+     * a schedule with none there (its time or zone changed since), its dose of that date.
      */
-    suspend fun projectEventsForSchedules(
-        schedules: List<Schedule>,
-        startTime: Long,
-        endTime: Long,
-    ): List<ProjectedEvent> {
-        val history = historyDao.getInTimeRangeSuspend(startTime, endTime)
-        val medications = medicationDao.getAllSuspend().associateBy { it.id }
-        return projectEventsWithHistory(schedules, startTime, endTime, history, medications)
+    suspend fun eventsForAction(scheduledTime: Long, scheduleIds: Collection<Int>): List<ProjectedEvent> {
+        val day = 24 * 60 * 60 * 1000L
+        val tolerance = 60_000L
+        val date = Instant.fromEpochMilliseconds(scheduledTime).toLocalDateTime(TimeZone.currentSystemDefault()).date
+        val events = projectEvents(scheduledTime - day, scheduledTime + day)
+            .filter { it.scheduleId in scheduleIds && it.isActionable }
+        return scheduleIds.mapNotNull { id ->
+            val ofSchedule = events.filter { it.scheduleId == id }
+            ofSchedule.firstOrNull { kotlin.math.abs(it.scheduledTime - scheduledTime) < tolerance }
+                ?: ofSchedule.firstOrNull { it.doseDate == date }
+        }
+    }
+
+    /** Events whose dose date is in `[fromDate, toDate]`, plus undated records timed on those days. */
+    suspend fun projectDates(fromDate: LocalDate, toDate: LocalDate): List<ProjectedEvent> {
+        val zone = TimeZone.currentSystemDefault()
+        val start = fromDate.atStartOfDayIn(zone).toEpochMilliseconds()
+        val end = toDate.plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone).toEpochMilliseconds()
+        return project(
+            schedules = scheduleDao.getAllForProjection(),
+            revisions = scheduleDao.getRevisions(),
+            history = historyDao.getForProjection(fromDate, toDate, start, end),
+            medications = medicationDao.getAllSuspend().associateBy { it.id },
+            fromDate = fromDate,
+            toDate = toDate,
+            deviceZone = zone,
+        ).filter { event ->
+            event.doseDate?.let { it in fromDate..toDate } ?: (event.scheduledTime in start until end)
+        }
     }
 
     /**
-     * Pure projection: schedules + history + time range -> list of ProjectedEvent.
-     * This is the core algorithm with no side effects.
+     * Pure projection for the window `[startTime, endTime)`: every recorded dose, plus the
+     * occurrences of each definition that have no record yet.
      *
-     * Timezone is resolved per-schedule: FIXED-mode schedules use their origin timezone,
-     * LOCAL-mode schedules use the system default. A +-1 day buffer on the date range
-     * ensures cross-timezone date boundary events are captured; the epoch millis filter
-     * trims any spurious events.
-     *
-     * @param medications Optional map for cycle masking. When provided, events for cyclic
-     *   medications are filtered/transformed based on cycle position. Events with history
-     *   records are never suppressed (history overrides the mask).
+     * History is matched by schedule and dose date, so a record stays the same dose when the
+     * schedule's time or the device zone changes. Records take precedence over the cycle mask.
      */
     fun projectEventsWithHistory(
         schedules: List<Schedule>,
@@ -114,74 +132,181 @@ class ScheduleProjector(
         history: List<MedicationHistory>,
         medications: Map<Int, Medication> = emptyMap(),
         deviceZone: TimeZone = TimeZone.currentSystemDefault(),
+        revisions: List<ScheduleRevision> = emptyList(),
     ): List<ProjectedEvent> {
-        // Index history by (scheduleId, scheduledTime) for fast lookup
-        val historyIndex = history
-            .filter { it.scheduleId != null && it.scheduledTime != null }
-            .associateBy { "${it.medicationId}_${it.scheduleId}_${it.scheduledTime}" }
+        val (fromDate, toDate) = dateRange(startTime, endTime)
+        return project(schedules, revisions, history, medications, fromDate, toDate, deviceZone)
+            .filter { it.scheduledTime >= startTime && it.scheduledTime < endTime }
+    }
 
-        val events = mutableListOf<ProjectedEvent>()
-        val settledBefore = timeProvider.nowMillis() - UnloggedDoseResolver.RESOLVE_AFTER_MS
+    /**
+     * Occurrences in `[startTime, endTime)` with no record that may be recorded automatically,
+     * because they are past both the schedule's floor and their definition's cutoff.
+     */
+    fun autoRecordCandidates(
+        schedules: List<Schedule>,
+        revisions: List<ScheduleRevision>,
+        history: List<MedicationHistory>,
+        medications: Map<Int, Medication>,
+        startTime: Long,
+        endTime: Long,
+        deviceZone: TimeZone,
+    ): List<ProjectedEvent> {
+        val (fromDate, toDate) = dateRange(startTime, endTime)
+        val records = RecordIndex(history)
+        return occurrences(schedules, revisions, medications, fromDate, toDate, deviceZone)
+            .filter { occurrence ->
+                val event = occurrence.event
+                event.scheduledTime >= startTime &&
+                    event.scheduledTime < endTime &&
+                    !occurrence.masked &&
+                    records[event] == null &&
+                    !records.coversByTime(event, occurrence.schedule) &&
+                    !occurrence.isBefore(occurrence.schedule.floor) &&
+                    !occurrence.isBefore(occurrence.autoFrom)
+            }
+            .map { it.event }
+            .sortedBy { it.scheduledTime }
+    }
 
-        // Cache resolved TimeZone objects to avoid redundant IANA ID parsing
+    /** A generated dose, with what is needed to decide whether it shows. */
+    private class Occurrence(
+        val event: ProjectedEvent,
+        /** The current row of the schedule, which holds the floor and archive state. */
+        val schedule: Schedule,
+        val timeOfDay: LocalTime,
+        val autoFrom: LocalDateTime?,
+        /** True on a break day without placebos, where only a record shows. */
+        val masked: Boolean,
+    ) {
+        fun isBefore(cutoff: LocalDateTime?): Boolean =
+            cutoff != null && LocalDateTime(event.doseDate!!, timeOfDay) < cutoff
+    }
+
+    private fun occurrences(
+        schedules: List<Schedule>,
+        revisions: List<ScheduleRevision>,
+        medications: Map<Int, Medication>,
+        fromDate: LocalDate,
+        toDate: LocalDate,
+        deviceZone: TimeZone,
+    ): List<Occurrence> {
         val tzCache = mutableMapOf<String, TimeZone>()
+        val revisionsBySchedule = revisions.groupBy { it.scheduleId }
+        return schedules.flatMap { current ->
+            val medication = medications[current.medicationId]
+            val past = revisionsBySchedule[current.id].orEmpty().map { revision ->
+                Triple(revision.toSchedule(current), medication?.let(revision::applyTo), revision.untilDate)
+            }
+            (past + Triple(current, medication, null)).flatMap definitions@{ (definition, settings, untilDate) ->
+                if (definition.isArchived) return@definitions emptyList()
+                val first = definition.fromDate?.let { maxOf(it, fromDate) } ?: fromDate
+                val last = untilDate?.let { minOf(it.plus(-1, DateTimeUnit.DAY), toDate) } ?: toDate
+                if (first > last) return@definitions emptyList()
 
-        for (schedule in schedules) {
-            // Only manual archival hides a schedule. Ended schedules still own their past
-            // events (generation stops at endDate), which tracking and resolution need.
-            if (schedule.isArchived) continue
-
-            val medication = medications[schedule.medicationId]
-            val tz = resolveAndCache(medication, schedule, tzCache, deviceZone)
-
-            // Convert time range to local dates in the schedule's timezone,
-            // with +-1 day buffer to handle cross-timezone date boundaries
-            val startDate = Instant.fromEpochMilliseconds(startTime)
-                .toLocalDateTime(tz)
-                .date
-                .plus(-1, DateTimeUnit.DAY)
-            val endDate = Instant.fromEpochMilliseconds(endTime)
-                .toLocalDateTime(tz)
-                .date
-                .plus(1, DateTimeUnit.DAY)
-
-            val scheduleEvents = generateEventsForSchedule(schedule, startDate, endDate, tz)
-
-            for (event in scheduleEvents) {
-                // Filter to exact time range (trims the buffer)
-                if (event.scheduledTime < startTime || event.scheduledTime >= endTime) continue
-
-                // Check if there's a history record for this event
-                val key = "${event.medicationId}_${event.scheduleId}_${event.scheduledTime}"
-                val historyRecord = historyIndex[key]
-                if (historyRecord == null &&
-                    event.scheduledTime < schedule.resolveFrom &&
-                    event.scheduledTime <= settledBefore
-                ) {
-                    continue
+                val tz = resolveAndCache(settings, definition, tzCache, deviceZone)
+                val timeOfDay = LocalTime.parse(definition.timeOfDay)
+                generateEventsForSchedule(definition, first, last, tz).map { event ->
+                    val masked = settings?.let { applyCycleMask(event, it, tz) }
+                    Occurrence(
+                        event = masked?.firstOrNull() ?: event,
+                        schedule = current,
+                        timeOfDay = timeOfDay,
+                        autoFrom = definition.autoFrom,
+                        masked = masked?.isEmpty() == true,
+                    )
                 }
-
-                events.add(event.copy(historyRecord = historyRecord))
             }
         }
+    }
 
-        // Apply cycle mask: suppress or mark events as placebo based on medication cycle config
-        val masked = events.flatMap { event ->
-            val medication = medications[event.medicationId]
-            if (medication != null) {
-                val schedule = schedules.find { it.id == event.scheduleId }
-                val tz = if (schedule != null) {
-                    resolveAndCache(medication, schedule, tzCache, deviceZone)
-                } else {
-                    deviceZone
-                }
-                applyCycleMask(event, medication, tz)
-            } else {
-                listOf(event)
-            }
+    /** Scheduled records by identity, and all of a schedule's record times. */
+    private class RecordIndex(history: List<MedicationHistory>) {
+        private val byDose = history
+            .filter { it.scheduleId != null && it.doseDate != null }
+            .associateBy { it.scheduleId!! to it.doseDate!! }
+        private val timesBySchedule = history
+            .filter { it.scheduleId != null && it.scheduledTime != null }
+            .groupBy({ it.scheduleId!! }, { it.scheduledTime!! })
+
+        operator fun get(event: ProjectedEvent): MedicationHistory? = byDose[event.scheduleId to event.doseDate!!]
+
+        /**
+         * Dose dates from before the upgrade were derived from a time and can be a day off, so
+         * a record close in time also counts as this dose.
+         */
+        fun coversByTime(event: ProjectedEvent, schedule: Schedule): Boolean {
+            val legacyUntil = schedule.legacyUntil ?: return false
+            if (event.doseDate!! >= legacyUntil) return false
+            return timesBySchedule[event.scheduleId].orEmpty()
+                .any { kotlin.math.abs(it - event.scheduledTime) < LEGACY_MATCH_MS }
         }
+    }
 
-        return masked.sortedBy { it.scheduledTime }
+    private fun project(
+        schedules: List<Schedule>,
+        revisions: List<ScheduleRevision>,
+        history: List<MedicationHistory>,
+        medications: Map<Int, Medication>,
+        fromDate: LocalDate,
+        toDate: LocalDate,
+        deviceZone: TimeZone,
+    ): List<ProjectedEvent> {
+        val settledBefore = timeProvider.nowMillis() - UnloggedDoseResolver.RESOLVE_AFTER_MS
+        val records = RecordIndex(history)
+        val matched = mutableSetOf<Int>()
+
+        val generated = occurrences(schedules, revisions, medications, fromDate, toDate, deviceZone)
+            .mapNotNull { occurrence ->
+                val event = occurrence.event
+                val record = records[event]
+                val old = event.scheduledTime <= settledBefore
+                when {
+                    record == null -> event.takeUnless {
+                        occurrence.masked ||
+                            (old && occurrence.isBefore(occurrence.schedule.floor)) ||
+                            records.coversByTime(event, occurrence.schedule)
+                    }
+
+                    record.status == MedicationHistory.STATUS_UNLOGGED -> {
+                        matched.add(record.id)
+                        val expired = old || occurrence.schedule.isArchived
+                        event.copy(historyRecord = record, isExpired = expired).takeUnless {
+                            occurrence.masked || (old && occurrence.isBefore(occurrence.schedule.floor))
+                        }
+                    }
+
+                    // The record below stands for this occurrence.
+                    else -> null
+                }
+            }
+
+        val scheduleIds = schedules.mapTo(mutableSetOf()) { it.id }
+        val recorded = history
+            .filter { record ->
+                record.scheduledTime != null &&
+                    record.status != MedicationHistory.STATUS_UNLOGGED &&
+                    record.id !in matched &&
+                    (record.scheduleId == null || record.scheduleId in scheduleIds)
+            }
+            .map { record ->
+                ProjectedEvent(
+                    scheduleId = record.scheduleId ?: 0,
+                    medicationId = record.medicationId,
+                    scheduledTime = record.scheduledTime!!,
+                    dose = record.scheduledDose,
+                    historyRecord = record,
+                    doseDate = record.doseDate,
+                )
+            }
+
+        return (generated + recorded).sortedBy { it.scheduledTime }
+    }
+
+    /** Dates that can contain an instant of the window in any zone. */
+    private fun dateRange(startTime: Long, endTime: Long): Pair<LocalDate, LocalDate> {
+        fun date(millis: Long) = Instant.fromEpochMilliseconds(millis).toLocalDateTime(TimeZone.UTC).date
+        return date(startTime).plus(-2, DateTimeUnit.DAY) to date(endTime).plus(2, DateTimeUnit.DAY)
     }
 
     /**
@@ -365,6 +490,7 @@ class ScheduleProjector(
                     medicationId = schedule.medicationId,
                     scheduledTime = scheduledTimestamp,
                     dose = schedule.dose,
+                    doseDate = currentDate,
                 ),
             )
 
@@ -407,6 +533,7 @@ class ScheduleProjector(
                         medicationId = schedule.medicationId,
                         scheduledTime = scheduledTimestamp,
                         dose = schedule.dose,
+                        doseDate = currentDate,
                     ),
                 )
             }

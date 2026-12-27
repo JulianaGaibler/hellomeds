@@ -6,6 +6,7 @@ package me.juliana.hellomeds.data.backup
 import androidx.room.InvalidationTracker
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.datetime.LocalDate
 import me.juliana.hellomeds.data.dao.ImportanceLabelDao
 import me.juliana.hellomeds.data.dao.MedicationDao
 import me.juliana.hellomeds.data.dao.MedicationHistoryDao
@@ -18,6 +19,7 @@ import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.database.entities.MedicationHistory
 import me.juliana.hellomeds.data.database.entities.NotificationSessionEntity
 import me.juliana.hellomeds.data.database.entities.Schedule
+import me.juliana.hellomeds.data.database.entities.ScheduleRevision
 import me.juliana.hellomeds.data.database.entities.StockAdjustment
 import me.juliana.hellomeds.data.interfaces.DepletionChecker
 import me.juliana.hellomeds.data.interfaces.LowStockChecker
@@ -223,21 +225,21 @@ class FakeScheduleDao : ScheduleDao {
 
     override fun observeNonArchived() = flow { emit(schedules.filter { !it.isArchived }) }
 
-    override suspend fun bumpResolveFrom(ids: List<Int>, resolveFrom: Long) {
-        for (i in schedules.indices) {
-            val s = schedules[i]
-            if (s.id in ids && s.resolveFrom < resolveFrom) schedules[i] = s.copy(resolveFrom = resolveFrom)
-        }
-    }
-    override suspend fun archive(id: Int) {
-        val idx = schedules.indexOfFirst { it.id == id }
-        if (idx >= 0) schedules[idx] = schedules[idx].copy(isArchived = true)
+    val revisions = mutableListOf<ScheduleRevision>()
+
+    override suspend fun getAllForProjection() = schedules.toList()
+
+    override fun observeAllForProjection() = flow { emit(schedules.toList()) }
+
+    override suspend fun insertRevision(revision: ScheduleRevision): Long {
+        val id = revisions.size + 1
+        revisions.add(revision.copy(id = id))
+        return id.toLong()
     }
 
-    override suspend fun unarchive(id: Int) {
-        val idx = schedules.indexOfFirst { it.id == id }
-        if (idx >= 0) schedules[idx] = schedules[idx].copy(isArchived = false)
-    }
+    override suspend fun getRevisions() = revisions.toList()
+
+    override fun observeRevisions() = flow { emit(revisions.toList()) }
 }
 
 class FakeHistoryDao : MedicationHistoryDao {
@@ -304,47 +306,27 @@ class FakeHistoryDao : MedicationHistoryDao {
         )
     }
 
+    override suspend fun findByDose(scheduleId: Int, doseDate: LocalDate) =
+        history.find { it.scheduleId == scheduleId && it.doseDate == doseDate }
+
+    override suspend fun latestDoseDate(scheduleId: Int) =
+        history.filter { it.scheduleId == scheduleId }.mapNotNull { it.doseDate }.maxOrNull()
+
+    override suspend fun getForProjection(fromDate: LocalDate, toDate: LocalDate, startTime: Long, endTime: Long) =
+        history.filter { h ->
+            val date = h.doseDate
+            val time = h.scheduledTime ?: h.takenTime
+            (date != null && date >= fromDate && date <= toDate) || (time != null && time in startTime until endTime)
+        }
+
     override suspend fun getInTimeRangeSuspend(startTime: Long, endTime: Long) = history.filter { h ->
         val t = h.scheduledTime ?: h.takenTime ?: return@filter false
         t in startTime until endTime
     }
 
-    override suspend fun getByScheduleAndTime(scheduleId: Int, scheduledTime: Long) =
-        history.find { it.scheduleId == scheduleId && it.scheduledTime == scheduledTime }
-
     override fun getAll() = flow { emit(history.toList()) }
-    override suspend fun findByCompositeKey(medId: Int, scheduleId: Int, scheduledTime: Long): Int? = history.find {
-        it.medicationId == medId && it.scheduleId == scheduleId && it.scheduledTime == scheduledTime
-    }?.id
-
-    override suspend fun getAllByCompositeKey(
-        medId: Int,
-        scheduleId: Int,
-        scheduledTime: Long,
-    ): List<MedicationHistory> = history.filter {
-        it.medicationId == medId && it.scheduleId == scheduleId && it.scheduledTime == scheduledTime
-    }
-
-    override suspend fun updateStatusAndDose(id: Int, status: String, dose: Double, takenTime: Long) {
-        val idx = history.indexOfFirst { it.id == id }
-        if (idx >= 0) {
-            history[idx] = history[idx].copy(status = status, actualDose = dose, takenTime = takenTime)
-        }
-    }
-
-    override suspend fun updateStatusToSkipped(id: Int, status: String) {
-        val idx = history.indexOfFirst { it.id == id }
-        if (idx >= 0) history[idx] = history[idx].copy(status = status, actualDose = null, takenTime = null)
-    }
-
     override suspend fun deleteById(id: Int) {
         history.removeAll { it.id == id }
-    }
-
-    override suspend fun deleteByCompositeKey(medId: Int, scheduleId: Int, scheduledTime: Long) {
-        history.removeAll {
-            it.medicationId == medId && it.scheduleId == scheduleId && it.scheduledTime == scheduledTime
-        }
     }
 
     override suspend fun deleteByMedicationId(medicationId: Int) {
@@ -375,6 +357,11 @@ class FakeStockAdjustmentDao(private val historyDao: FakeHistoryDao? = null) : S
     val adjustments = mutableListOf<StockAdjustment>()
     var failOnInsert = false
     private var nextId = 1
+
+    override suspend fun detachFromHistory(historyId: Int) {
+        adjustments.indices.filter { adjustments[it].historyId == historyId }
+            .forEach { adjustments[it] = adjustments[it].copy(historyId = null) }
+    }
 
     override suspend fun insert(adjustment: StockAdjustment): Long {
         check(!failOnInsert) { "insert failed" }
@@ -425,15 +412,6 @@ class FakeStockAdjustmentDao(private val historyDao: FakeHistoryDao? = null) : S
     override suspend fun getLatestByTypeForMedication(medicationId: Int, type: String) =
         adjustments.filter { it.medicationId == medicationId && it.adjustmentType == type }
             .maxByOrNull { it.timestamp }
-
-    override suspend fun detachFromHistoryOlderThan(medicationId: Int, cutoffTimestamp: Long) {
-        val history = historyDao?.history ?: return
-        val ids = history.filter { it.medicationId == medicationId && historyDao.isOlderThan(it, cutoffTimestamp) }
-            .map { it.id }.toSet()
-        for (i in adjustments.indices) {
-            if (adjustments[i].historyId in ids) adjustments[i] = adjustments[i].copy(historyId = null)
-        }
-    }
 
     private fun unlinkedBefore(medicationId: Int, cutoffTimestamp: Long) = adjustments.filter {
         it.medicationId == medicationId && it.timestamp < cutoffTimestamp && it.historyId == null
@@ -540,7 +518,6 @@ class SnapshotTransactionRunner(
 /** In-memory [me.juliana.hellomeds.data.preferences.ResolverStateStore]. */
 class FakeResolverState : me.juliana.hellomeds.data.preferences.ResolverStateStore {
     var watermark: Long? = null
-    var timeZoneId: String? = null
     var backfillPendingDays: Int? = null
 
     override suspend fun setBackfillPendingDays(days: Int?) {
@@ -552,9 +529,10 @@ class FakeResolverState : me.juliana.hellomeds.data.preferences.ResolverStateSto
         watermark = value
     }
 
-    override suspend fun getLastSeenTimeZoneId() = timeZoneId
-    override suspend fun setLastSeenTimeZoneId(id: String) {
-        timeZoneId = id
+    var baselineSet = true
+    override suspend fun isDoseDateBaselineSet() = baselineSet
+    override suspend fun setDoseDateBaselineSet() {
+        baselineSet = true
     }
 
     var awaySkipped = 0

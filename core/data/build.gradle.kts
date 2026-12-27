@@ -57,6 +57,8 @@ kotlin {
         // framework driver in a test binary.
         iosTest.dependencies {
             implementation(libs.androidx.sqlite.bundled)
+            implementation(libs.androidx.room.testing)
+            implementation(libs.kotlinx.serialization.json.okio)
         }
     }
 }
@@ -69,4 +71,10 @@ dependencies {
     add("kspAndroid", libs.androidx.room.compiler)
     add("kspIosSimulatorArm64", libs.androidx.room.compiler)
     add("kspIosArm64", libs.androidx.room.compiler)
+}
+
+// The migration tests build old databases from the exported schemas. The SIMCTL_CHILD_ prefix
+// hands the variable to the process inside the simulator.
+tasks.withType<org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest>().configureEach {
+    environment("SIMCTL_CHILD_ROOM_SCHEMAS", layout.projectDirectory.dir("schemas").asFile.absolutePath)
 }

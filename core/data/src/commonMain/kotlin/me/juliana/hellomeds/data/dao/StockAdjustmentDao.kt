@@ -65,18 +65,9 @@ interface StockAdjustmentDao {
     )
     suspend fun getLatestByTypeForMedication(medicationId: Int, type: String): StockAdjustment?
 
-    /** Unlinks adjustments from the history rows [MedicationHistoryDao.deleteForMedicationOlderThan] would delete. */
-    @Query(
-        """
-    UPDATE stock_adjustments SET historyId = NULL
-    WHERE historyId IN (
-      SELECT id FROM medication_history
-      WHERE medicationId = :medicationId
-        AND COALESCE(scheduledTime, takenTime, createdAt) < :cutoffTimestamp
-    )
-  """,
-    )
-    suspend fun detachFromHistoryOlderThan(medicationId: Int, cutoffTimestamp: Long)
+    /** Unlinks a history row's adjustment, so deleting the row keeps the stock entry. */
+    @Query("UPDATE stock_adjustments SET historyId = NULL WHERE historyId = :historyId")
+    suspend fun detachFromHistory(historyId: Int)
 
     @Query(
         """

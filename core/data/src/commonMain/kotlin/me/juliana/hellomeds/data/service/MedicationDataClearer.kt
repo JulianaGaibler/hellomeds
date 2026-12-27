@@ -7,6 +7,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.minus
@@ -33,7 +35,7 @@ enum class ClearRange(val keepDays: Int?) {
 
 /**
  * Removes a medication's old logged doses and folds its old stock ledger entries without changing
- * the current stock. Bumping `resolveFrom` keeps [UnloggedDoseResolver] from filling the gap.
+ * the current stock. Raising each schedule's floor keeps [UnloggedDoseResolver] from filling the gap.
  *
  * Nothing from the last [UnloggedDoseResolver.RESOLVE_AFTER_MS] is cleared, because those doses can
  * still be logged and a second log would deduct stock twice.
@@ -101,10 +103,36 @@ class MedicationDataClearer(
         } else {
             cutoff
         }
-        stockAdjustmentDao.detachFromHistoryOlderThan(medication.id, historyCutoff)
-        historyDao.deleteForMedicationOlderThan(medication.id, historyCutoff)
-        val scheduleIds = scheduleDao.getByMedicationId(medication.id).first().map { it.id }
-        if (scheduleIds.isNotEmpty()) scheduleDao.bumpResolveFrom(scheduleIds, historyCutoff)
+        val revisions = scheduleDao.getRevisions().groupBy { it.scheduleId }
+        // Raising the floor keeps the resolver from filling what is deleted here.
+        val schedules = scheduleDao.getAllForProjection()
+            .filter { it.medicationId == medication.id }
+            .associate { schedule ->
+                val zone = ScheduleTimeZoneResolver.resolve(medication, schedule, deviceTimeZone())
+                val floor = Instant.fromEpochMilliseconds(historyCutoff).toLocalDateTime(zone)
+                val raised = schedule.withFloorAtLeast(floor)
+                scheduleDao.update(raised)
+                schedule.id to (raised to zone)
+            }
+
+        val doomed = historyDao.getByMedicationId(medication.id).first().filter { record ->
+            val (schedule, zone) = schedules[record.scheduleId] ?: (null to null)
+            val doseDate = record.doseDate
+            if (schedule == null || doseDate == null) {
+                (record.scheduledTime ?: record.takenTime ?: record.createdAt) < historyCutoff
+            } else {
+                // The same comparison that hides the dose, so no deleted row can reappear.
+                val timeOfDay = revisions[schedule.id].orEmpty()
+                    .firstOrNull { doseDate >= it.fromDate && doseDate < it.untilDate }
+                    ?.timeOfDay ?: schedule.timeOfDay
+                LocalDateTime(doseDate, LocalTime.parse(timeOfDay)) <
+                    Instant.fromEpochMilliseconds(historyCutoff).toLocalDateTime(zone!!)
+            }
+        }
+        for (record in doomed) {
+            stockAdjustmentDao.detachFromHistory(record.id)
+            historyDao.deleteById(record.id)
+        }
     }
 
     private suspend fun foldStock(medication: Medication, cutoff: Long) {

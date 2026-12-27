@@ -54,6 +54,9 @@ data class BackupMedication(
     val schedules: List<BackupSchedule> = emptyList(),
     val history: List<BackupHistory> = emptyList(),
     val stockAdjustments: List<BackupStockAdjustment> = emptyList(),
+    // Fields released apps must not read, because they would take them for something else.
+    val unloggedHistory: List<BackupHistory> = emptyList(),
+    val deletedSchedules: List<BackupSchedule> = emptyList(),
 )
 
 @Serializable
@@ -69,6 +72,34 @@ data class BackupSchedule(
     val isArchived: Boolean = false,
     val originTimeZone: String? = null, // IANA timezone ID
     val createdAt: String? = null,
+    val fromDate: String? = null,
+    val floor: String? = null,
+    val autoFrom: String? = null,
+    val legacyUntil: String? = null,
+    val revisions: List<BackupScheduleRevision> = emptyList(),
+)
+
+@Serializable
+data class BackupScheduleRevision(
+    val fromDate: String,
+    val untilDate: String,
+    val dose: Double = 1.0,
+    val startDate: String,
+    val endDate: String? = null,
+    val timeOfDay: String = "08:00",
+    val frequencyType: String = "INTERVAL",
+    val frequencyValue: Int = 1,
+    val daysOfWeek: String? = null,
+    val isArchived: Boolean = false,
+    val originTimeZone: String? = null,
+    val autoFrom: String? = null,
+    val cycleType: String? = null,
+    val cycleDaysActive: Int? = null,
+    val cycleDaysBreak: Int? = null,
+    val cycleHasPlacebos: Boolean = false,
+    val cycleStartDate: String? = null,
+    val timeZoneMode: String? = null,
+    val anchorTimeZone: String? = null,
 )
 
 @Serializable
@@ -96,6 +127,7 @@ data class BackupHistory(
     val notes: String? = null,
     val createdAt: String? = null,
     val localId: Int? = null,
+    val doseDate: String? = null,
 )
 
 @Serializable

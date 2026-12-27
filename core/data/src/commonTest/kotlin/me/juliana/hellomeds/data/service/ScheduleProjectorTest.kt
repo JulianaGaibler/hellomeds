@@ -339,7 +339,7 @@ class ScheduleProjectorTest {
             frequencyType = FrequencyType.INTERVAL,
             frequencyValue = 1,
             timeOfDay = "08:00",
-            resolveFrom = to.toEpochMillis("06:00"),
+            floor = kotlinx.datetime.LocalDateTime(to, kotlinx.datetime.LocalTime(6, 0)),
         )
         val logged = LocalDate(2025, 3, 2).toEpochMillis("08:00")
         val history = listOf(
@@ -444,7 +444,7 @@ class ScheduleProjectorTest {
     }
 
     @Test
-    fun historyWithNullScheduleIdExcludedFromIndex() {
+    fun historyWithoutAScheduleShowsBesideTheSlot() {
         val from = LocalDate(2025, 3, 1)
         val to = LocalDate(2025, 3, 1)
         val schedule = createSchedule(id = 1, startDate = from.toEpochMillis(), timeOfDay = "08:00")
@@ -461,7 +461,7 @@ class ScheduleProjectorTest {
             history,
         )
 
-        assertEquals(1, events.size)
+        assertEquals(2, events.size)
         assertTrue(events[0].isPending, "Event should remain pending when history has null scheduleId")
     }
 

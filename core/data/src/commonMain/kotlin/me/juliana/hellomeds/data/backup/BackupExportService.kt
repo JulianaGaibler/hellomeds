@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import me.juliana.hellomeds.data.backup.model.BackupData
+import me.juliana.hellomeds.data.backup.model.BackupScheduleRevision
 import me.juliana.hellomeds.data.backup.model.BackupHistory
 import me.juliana.hellomeds.data.backup.model.BackupImportanceLabel
 import me.juliana.hellomeds.data.backup.model.BackupMedication
@@ -22,6 +23,7 @@ import me.juliana.hellomeds.data.database.entities.ImportanceLabel
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.database.entities.MedicationHistory
 import me.juliana.hellomeds.data.database.entities.Schedule
+import me.juliana.hellomeds.data.database.entities.ScheduleRevision
 import me.juliana.hellomeds.data.database.entities.StockAdjustment
 import me.juliana.hellomeds.data.util.TransactionRunner
 import kotlin.time.Clock
@@ -54,13 +56,21 @@ class BackupExportService(
             val usedLabelIds = selectedMedications.map { it.importanceLabelId }.toSet()
             val usedLabels = allLabels.filter { it.id in usedLabelIds }
 
+            val allSchedules = scheduleDao.getAllForProjection()
+            val revisions = scheduleDao.getRevisions().groupBy { it.scheduleId }
+
             val backupMedications = selectedMedications.map { medication ->
                 val labelName = labelMap[medication.importanceLabelId]?.name ?: "Silent"
 
-                val schedules = if (includeSchedules) {
-                    scheduleDao.getByMedicationId(medication.id).first().map { it.toBackup() }
+                val (deleted, schedules) = if (includeSchedules) {
+                    allSchedules
+                        .filter { it.medicationId == medication.id }
+                        .partition { it.deletedAt != null }
+                        .let { (deleted, live) ->
+                            deleted.map { it.toBackup(revisions) } to live.map { it.toBackup(revisions) }
+                        }
                 } else {
-                    emptyList()
+                    emptyList<BackupSchedule>() to emptyList()
                 }
 
                 val stock = if (includeStockSettings && medication.stockTrackingEnabled) {
@@ -69,10 +79,14 @@ class BackupExportService(
                     null
                 }
 
-                val history = if (includeHistory) {
-                    historyDao.getByMedicationId(medication.id).first().map { it.toBackup() }
+                val (unlogged, history) = if (includeHistory) {
+                    historyDao.getByMedicationId(medication.id).first()
+                        .partition { it.status == MedicationHistory.STATUS_UNLOGGED }
+                        .let { (unlogged, logged) ->
+                            unlogged.map { it.toBackup() } to logged.map { it.toBackup() }
+                        }
                 } else {
-                    emptyList()
+                    emptyList<BackupHistory>() to emptyList()
                 }
 
                 val stockAdjustments = if (includeHistory) {
@@ -87,7 +101,7 @@ class BackupExportService(
                     stock = stock,
                     history = history,
                     stockAdjustments = stockAdjustments,
-                )
+                ).copy(unloggedHistory = unlogged, deletedSchedules = deleted)
             }
 
             usedLabels to backupMedications
@@ -108,7 +122,7 @@ class BackupExportService(
     }
 
     companion object {
-        const val CURRENT_VERSION = 1
+        const val CURRENT_VERSION = 2
         const val SCHEMA_NAME = "hellomeds-backup.schema.json"
     }
 }
@@ -174,7 +188,7 @@ private fun Medication.toBackupStock() = BackupStockSettings(
     containerStartedAt = containerStartedAt?.let { millisToIso(it) },
 )
 
-private fun Schedule.toBackup() = BackupSchedule(
+private fun Schedule.toBackup(revisions: Map<Int, List<ScheduleRevision>>) = BackupSchedule(
     id = id,
     dose = dose,
     startDate = millisToDate(startDate),
@@ -186,6 +200,33 @@ private fun Schedule.toBackup() = BackupSchedule(
     isArchived = isArchived,
     originTimeZone = originTimeZone,
     createdAt = millisToIso(createdAt),
+    fromDate = fromDate?.toString(),
+    floor = floor?.toString(),
+    autoFrom = autoFrom?.toString(),
+    legacyUntil = legacyUntil?.toString(),
+    revisions = revisions[id].orEmpty().map { it.toBackup() },
+)
+
+private fun ScheduleRevision.toBackup() = BackupScheduleRevision(
+    fromDate = fromDate.toString(),
+    untilDate = untilDate.toString(),
+    dose = dose,
+    startDate = millisToDate(startDate),
+    endDate = endDate?.let { millisToDate(it) },
+    timeOfDay = timeOfDay,
+    frequencyType = frequencyType.name,
+    frequencyValue = frequencyValue,
+    daysOfWeek = daysOfWeek,
+    isArchived = isArchived,
+    originTimeZone = originTimeZone,
+    autoFrom = autoFrom?.toString(),
+    cycleType = cycleType.name,
+    cycleDaysActive = cycleDaysActive,
+    cycleDaysBreak = cycleDaysBreak,
+    cycleHasPlacebos = cycleHasPlacebos,
+    cycleStartDate = cycleStartDate?.toString(),
+    timeZoneMode = timeZoneMode.name,
+    anchorTimeZone = anchorTimeZone,
 )
 
 private fun MedicationHistory.toBackup() = BackupHistory(
@@ -198,6 +239,7 @@ private fun MedicationHistory.toBackup() = BackupHistory(
     notes = notes,
     createdAt = millisToIso(createdAt),
     localId = id,
+    doseDate = doseDate?.toString(),
 )
 
 private fun StockAdjustment.toBackup() = BackupStockAdjustment(

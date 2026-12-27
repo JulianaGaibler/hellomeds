@@ -7,6 +7,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.toLocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
@@ -15,6 +17,7 @@ import me.juliana.hellomeds.data.backup.model.BackupHistory
 import me.juliana.hellomeds.data.backup.model.BackupImportanceLabel
 import me.juliana.hellomeds.data.backup.model.BackupMedication
 import me.juliana.hellomeds.data.backup.model.BackupSchedule
+import me.juliana.hellomeds.data.backup.model.BackupScheduleRevision
 import me.juliana.hellomeds.data.backup.model.BackupStockAdjustment
 import me.juliana.hellomeds.data.backup.model.ImportAnalysis
 import me.juliana.hellomeds.data.backup.model.ImportDecision
@@ -32,8 +35,12 @@ import me.juliana.hellomeds.data.database.entities.ImportanceLabel
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.database.entities.MedicationHistory
 import me.juliana.hellomeds.data.database.entities.Schedule
+import me.juliana.hellomeds.data.database.entities.ScheduleRevision
 import me.juliana.hellomeds.data.database.entities.StockAdjustment
 import me.juliana.hellomeds.data.interfaces.ScheduleReconciler
+import me.juliana.hellomeds.data.service.ScheduleTimeZoneResolver
+import me.juliana.hellomeds.data.service.deriveDoseDate
+import me.juliana.hellomeds.data.service.withFloorAtLeast
 import me.juliana.hellomeds.data.model.enums.BubbleFlowDirection
 import me.juliana.hellomeds.data.model.enums.CycleType
 import me.juliana.hellomeds.data.model.enums.FrequencyType
@@ -254,13 +261,15 @@ class BackupImportService(
                         if (backupMed.history.isEmpty()) {
                             reusableSchedules.addAll(localSchedules)
                         } else {
+                            // The local history they belong to is replaced below.
                             localSchedules.forEach { scheduleDao.delete(it) }
                         }
                     }
                     if (backupMed.history.isNotEmpty()) {
                         // Deleting history cascades to the stock rows linked to it.
                         if (backupMed.stockAdjustments.isEmpty()) {
-                            stockAdjustmentDao.detachFromHistoryOlderThan(duplicate.id, Long.MAX_VALUE)
+                            historyDao.getByMedicationId(duplicate.id).first()
+                                .forEach { stockAdjustmentDao.detachFromHistory(it.id) }
                         }
                         historyDao.deleteByMedicationId(duplicate.id)
                     }
@@ -281,39 +290,70 @@ class BackupImportService(
 
             // Import schedules and build oldId -> newId map
             val oldToNewScheduleId = mutableMapOf<Int, Int>()
-            for (backupSchedule in backupMed.schedules) {
+            val importedSchedules = mutableMapOf<Int, BackupSchedule>()
+            for (backupSchedule in backupMed.schedules + backupMed.deletedSchedules) {
                 if (!backupSchedule.hasValidTimeOfDay()) {
                     schedulesSkipped++
                     continue
                 }
-                val entity = backupSchedule.toEntity(medicationId)
+                val deleted = backupSchedule in backupMed.deletedSchedules
+                val entity = backupSchedule.toEntity(medicationId, backup.version, deleted)
                 val unchanged = reusableSchedules.firstOrNull { it.hasSameDefinitionAs(entity) }
                 val newScheduleId = if (unchanged != null) {
                     reusableSchedules.remove(unchanged)
                     unchanged.id
                 } else {
-                    scheduleDao.insert(entity).toInt()
+                    scheduleDao.insert(entity).toInt().also { newId ->
+                        backupSchedule.revisions.mapNotNull { it.toEntity(newId) }
+                            .forEach { scheduleDao.insertRevision(it) }
+                    }
                 }
                 oldToNewScheduleId[backupSchedule.id] = newScheduleId
-                schedulesImported++
+                importedSchedules[backupSchedule.id] = backupSchedule
+                if (!deleted) schedulesImported++
             }
-            reusableSchedules.forEach { scheduleDao.delete(it) }
+            // A schedule with local history only disappears from the lists, so its doses stay.
+            val recorded = historyDao.getByMedicationId(medicationId).first().mapNotNull { it.scheduleId }.toSet()
+            for (schedule in reusableSchedules) {
+                if (schedule.id in recorded) {
+                    scheduleDao.update(schedule.copy(isArchived = true, deletedAt = now()))
+                } else {
+                    scheduleDao.delete(schedule)
+                }
+            }
+
+            // The imported past may have gaps that the stock already accounts for, so none of it
+            // is recorded automatically. This also covers local schedules that were kept.
+            if (backupMed.schedules.isNotEmpty() || backupMed.history.isNotEmpty()) {
+                for (schedule in scheduleDao.getAllForProjection().filter { it.medicationId == medicationId }) {
+                    val zone = ScheduleTimeZoneResolver.resolve(medication, schedule)
+                    val floor = Instant.fromEpochMilliseconds(now()).toLocalDateTime(zone)
+                    scheduleDao.update(schedule.withFloorAtLeast(floor))
+                }
+            }
 
             // Import history, linking to schedules via the ID map and building history ID map
             val oldToNewHistoryId = mutableMapOf<Int, Int>()
-            for (backupHistoryEntry in backupMed.history) {
+            for (backupHistoryEntry in backupMed.history + backupMed.unloggedHistory) {
                 val mappedScheduleId = backupHistoryEntry.scheduleId?.let { oldToNewScheduleId[it] }
-                val entity = backupHistoryEntry.toEntity(medicationId, mappedScheduleId)
+                val schedule = backupHistoryEntry.scheduleId?.let { importedSchedules[it] }
+                val entity = backupHistoryEntry.toEntity(medicationId, mappedScheduleId).let { entry ->
+                    val time = entry.scheduledTime
+                    if (entry.doseDate != null || mappedScheduleId == null || time == null) {
+                        entry
+                    } else {
+                        entry.copy(doseDate = deriveDoseDate(time, schedule?.timeOfDay, schedule?.originTimeZone))
+                    }
+                }
                 val inserted = historyDao.insert(entity).toInt()
                 val newId = if (inserted != -1) {
                     historyImported++
                     inserted
                 } else {
                     // The unique index rejected a duplicate dose, so linked stock rows attach to the existing one.
-                    val scheduleId = entity.scheduleId
-                    val scheduledTime = entity.scheduledTime
-                    if (scheduleId == null || scheduledTime == null) continue
-                    historyDao.findByCompositeKey(medicationId, scheduleId, scheduledTime) ?: continue
+                    val scheduleId = entity.scheduleId ?: continue
+                    val doseDate = entity.doseDate ?: continue
+                    historyDao.findByDose(scheduleId, doseDate)?.id ?: continue
                 }
                 backupHistoryEntry.localId?.let { oldToNewHistoryId[it] = newId }
             }
@@ -463,22 +503,58 @@ private fun Medication.withStockSettingsOf(other: Medication) = copy(
     containerStartedAt = other.containerStartedAt,
 )
 
-private fun BackupSchedule.toEntity(medicationId: Int) = Schedule(
+private fun now(): Long = kotlin.time.Clock.System.now().toEpochMilliseconds()
+
+private fun BackupSchedule.toEntity(medicationId: Int, backupVersion: Int, deleted: Boolean) = Schedule(
     medicationId = medicationId,
     dose = dose,
-    startDate = parseDateToMillis(startDate) ?: kotlin.time.Clock.System.now().toEpochMilliseconds(),
+    startDate = parseDateToMillis(startDate) ?: now(),
     endDate = endDate?.let { parseDateToMillis(it) },
     timeOfDay = timeOfDay,
     frequencyType = parseFrequencyType(frequencyType) ?: FrequencyType.INTERVAL,
     frequencyValue = frequencyValue,
     daysOfWeek = daysOfWeek,
-    isArchived = isArchived,
+    isArchived = isArchived || deleted,
     originTimeZone = originTimeZone,
-    createdAt = parseIsoToMillis(createdAt) ?: kotlin.time.Clock.System.now().toEpochMilliseconds(),
-    // The source device's history may have gaps and its stock already reflects what was
-    // taken, so the imported past is never auto-resolved.
-    resolveFrom = kotlin.time.Clock.System.now().toEpochMilliseconds(),
+    createdAt = parseIsoToMillis(createdAt) ?: now(),
+    fromDate = fromDate?.let { parseLocalDate(it) },
+    floor = floor?.let { parseLocalDateTime(it) },
+    autoFrom = autoFrom?.let { parseLocalDateTime(it) },
+    deletedAt = if (deleted) now() else null,
+    // Dose dates of a backup from before they existed are derived, so they also match by time.
+    legacyUntil = legacyUntil?.let { parseLocalDate(it) }
+        ?: if (backupVersion < 2) {
+            Instant.fromEpochMilliseconds(now()).toLocalDateTime(TimeZone.currentSystemDefault()).date
+        } else {
+            null
+        },
 )
+
+private fun BackupScheduleRevision.toEntity(scheduleId: Int): ScheduleRevision? {
+    if (runCatching { LocalTime.parse(timeOfDay) }.isFailure) return null
+    return ScheduleRevision(
+        scheduleId = scheduleId,
+        fromDate = parseLocalDate(fromDate) ?: return null,
+        untilDate = parseLocalDate(untilDate) ?: return null,
+        dose = dose,
+        startDate = parseDateToMillis(startDate) ?: return null,
+        endDate = endDate?.let { parseDateToMillis(it) },
+        timeOfDay = timeOfDay,
+        frequencyType = parseFrequencyType(frequencyType) ?: return null,
+        frequencyValue = frequencyValue,
+        daysOfWeek = daysOfWeek,
+        isArchived = isArchived,
+        originTimeZone = originTimeZone,
+        autoFrom = autoFrom?.let { parseLocalDateTime(it) },
+        cycleType = cycleType?.let { parseCycleType(it) } ?: CycleType.NONE,
+        cycleDaysActive = cycleDaysActive,
+        cycleDaysBreak = cycleDaysBreak,
+        cycleHasPlacebos = cycleHasPlacebos,
+        cycleStartDate = cycleStartDate?.let { parseLocalDate(it) },
+        timeZoneMode = timeZoneMode?.let { parseTimeZoneMode(it) } ?: TimeZoneMode.LOCAL,
+        anchorTimeZone = anchorTimeZone,
+    )
+}
 
 private fun BackupHistory.toEntity(medicationId: Int, scheduleId: Int? = null) = MedicationHistory(
     medicationId = medicationId,
@@ -487,10 +563,21 @@ private fun BackupHistory.toEntity(medicationId: Int, scheduleId: Int? = null) =
     takenTime = takenTime?.let { parseIsoToMillis(it) },
     scheduledDose = scheduledDose,
     actualDose = actualDose,
-    status = if (status in listOf("TAKEN", "SKIPPED", "AUTO_SKIPPED", "AUTO_TAKEN")) status else "TAKEN",
+    status = if (status in KNOWN_STATUSES) status else MedicationHistory.STATUS_TAKEN,
     notes = notes,
-    createdAt = parseIsoToMillis(createdAt) ?: kotlin.time.Clock.System.now().toEpochMilliseconds(),
+    createdAt = parseIsoToMillis(createdAt) ?: now(),
+    doseDate = doseDate?.let { parseLocalDate(it) },
 )
+
+private val KNOWN_STATUSES = setOf(
+    MedicationHistory.STATUS_TAKEN,
+    MedicationHistory.STATUS_SKIPPED,
+    MedicationHistory.STATUS_AUTO_SKIPPED,
+    MedicationHistory.STATUS_AUTO_TAKEN,
+    MedicationHistory.STATUS_UNLOGGED,
+)
+
+private fun parseLocalDateTime(value: String): LocalDateTime? = runCatching { LocalDateTime.parse(value) }.getOrNull()
 
 private fun BackupStockAdjustment.toEntity(medicationId: Int, remappedHistoryId: Int? = null) = StockAdjustment(
     medicationId = medicationId,

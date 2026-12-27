@@ -5,6 +5,7 @@ package me.juliana.hellomeds.data.database
 
 import androidx.room.TypeConverter
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
 import me.juliana.hellomeds.data.model.SessionType
 import me.juliana.hellomeds.data.model.enums.BubbleFlowDirection
 import me.juliana.hellomeds.data.model.enums.CycleType
@@ -143,6 +144,12 @@ class Converters {
     fun toLocalDate(value: String?): LocalDate? {
         return value?.let { LocalDate.parse(it) }
     }
+
+    @TypeConverter
+    fun fromLocalDateTime(value: LocalDateTime?): String? = value?.toString()
+
+    @TypeConverter
+    fun toLocalDateTime(value: String?): LocalDateTime? = value?.let { LocalDateTime.parse(it) }
 
     @TypeConverter
     fun fromBubbleFlowDirection(value: BubbleFlowDirection): String {

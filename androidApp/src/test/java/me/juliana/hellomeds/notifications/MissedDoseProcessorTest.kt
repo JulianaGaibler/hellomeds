@@ -3,6 +3,9 @@
 
 package me.juliana.hellomeds.notifications
 
+import kotlinx.datetime.LocalDate
+import me.juliana.hellomeds.data.database.entities.MedicationHistory
+
 import android.content.Context
 import io.mockk.Called
 import io.mockk.coEvery
@@ -66,6 +69,7 @@ class MissedDoseProcessorTest {
                 scheduledTime = 5_000L,
                 dose = 1.0,
                 historyRecord = null,
+                doseDate = LocalDate(1970, 1, 1),
             )
 
             // Stale "pending" snapshot — projector.getPendingEventsSince() runs
@@ -75,9 +79,10 @@ class MissedDoseProcessorTest {
             coEvery { sessionManager.getSessionForSchedule(5_000L, 1) } returns null
 
             // The race: concurrent in-app markAsTaken just committed a TAKEN
-            // row keyed by (medId, scheduleId, scheduledTime). The pre-flight
-            // composite-key lookup hits it.
-            coEvery { historyDao.findByCompositeKey(1, 1, 5_000L) } returns 42
+            // row for this schedule and dose date. The pre-flight lookup hits it.
+            coEvery { historyDao.findByDose(1, LocalDate(1970, 1, 1)) } returns mockk {
+                every { status } returns MedicationHistory.STATUS_TAKEN
+            }
 
             val processor = MissedDoseProcessor(
                 context,
@@ -96,10 +101,10 @@ class MissedDoseProcessorTest {
             // handleNewEvents is never entered and notifBuilder is never
             // touched. A regression here means the phantom is back.
             verify { notifBuilder wasNot Called }
-            // Reinforce: the composite-key lookup MUST have happened —
+            // Reinforce: the lookup MUST have happened —
             // otherwise the test would also pass under the pre-fix code
             // path (which never queried historyDao at all).
-            coVerify(exactly = 1) { historyDao.findByCompositeKey(1, 1, 5_000L) }
+            coVerify(exactly = 1) { historyDao.findByDose(1, LocalDate(1970, 1, 1)) }
         } finally {
             unmockkObject(AppLogger)
         }

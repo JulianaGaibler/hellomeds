@@ -12,7 +12,11 @@ import me.juliana.hellomeds.data.dao.ScheduleDao
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.interfaces.ScheduleReconciler
 import me.juliana.hellomeds.data.model.enums.BubbleFlowDirection
-import me.juliana.hellomeds.data.service.UnloggedDoseResolver
+import me.juliana.hellomeds.data.service.DefinitionChange
+import me.juliana.hellomeds.data.service.DoseKey
+import me.juliana.hellomeds.data.service.DueDose
+import me.juliana.hellomeds.data.service.DueDoseChoice
+import me.juliana.hellomeds.data.service.ScheduleEditor
 import me.juliana.hellomeds.data.util.TransactionRunner
 
 class MedicationRepository(
@@ -20,7 +24,7 @@ class MedicationRepository(
     private val scheduleDao: ScheduleDao,
     private val transactionRunner: TransactionRunner,
     private val reconciler: ScheduleReconciler,
-    private val resolver: UnloggedDoseResolver,
+    private val editor: ScheduleEditor,
 ) {
 
     fun getAll(): Flow<List<Medication>> = medicationDao.getAll()
@@ -36,34 +40,29 @@ class MedicationRepository(
         return medicationDao.insert(medication.copy(displayOrder = nextOrder))
     }
 
-    suspend fun update(medication: Medication) = withContext(NonCancellable) {
-        val existing = medicationDao.getByIdSync(medication.id)
-        if (existing != null && medication.projectionDiffersFrom(existing)) {
-            // Timezone and cycle settings re-project every past event of this medication.
-            // Resolve under the old settings first, then start resolving afresh.
-            val scheduleIds = scheduleDao.getByMedicationId(medication.id).first().map { it.id }
-            resolver.redefine(scheduleIds)
-        }
-        medicationDao.update(medication)
-        // Refresh alarms to pick up any changes (importance label, name, etc.)
-        reconciler.reconcile()
-    }
+    suspend fun update(medication: Medication) = edit(medication.id, { medication })
 
     /**
      * Applies [change] to the stored row. The edit screen can stay open while doses are logged
      * and stock changes, so saving a snapshot would write those fields back with old values.
      */
-    suspend fun edit(medicationId: Int, change: (Medication) -> Medication) = withContext(NonCancellable) {
-        val existing = medicationDao.getByIdSync(medicationId) ?: return@withContext
-        if (change(existing).projectionDiffersFrom(existing)) {
-            val scheduleIds = scheduleDao.getByMedicationId(medicationId).first().map { it.id }
-            resolver.redefine(scheduleIds)
-        }
-        // Read again, because the resolver may have written stock while redefining.
-        val latest = medicationDao.getByIdSync(medicationId) ?: return@withContext
-        medicationDao.update(change(latest))
+    suspend fun edit(
+        medicationId: Int,
+        change: (Medication) -> Medication,
+        choices: Map<DoseKey, DueDoseChoice> = emptyMap(),
+    ) = withContext(NonCancellable) {
+        editor.apply(DefinitionChange(medicationId, medication = change), choices)
+        // Refresh alarms to pick up any changes (importance label, name, etc.)
         reconciler.reconcile()
     }
+
+    /** The due doses to ask about before applying [change]. */
+    suspend fun dueDosesForEdit(medicationId: Int, change: (Medication) -> Medication): List<DueDose> =
+        editor.dueDoses(DefinitionChange(medicationId, medication = change))
+
+    /** The due doses to ask about before archiving or deleting the medication. */
+    suspend fun dueDosesForRemoval(medicationId: Int): List<DueDose> =
+        editor.dueDoses(DefinitionChange(medicationId, schedule = { it.copy(isArchived = true) }))
 
     suspend fun delete(medication: Medication) {
         medicationDao.delete(medication)
@@ -72,38 +71,30 @@ class MedicationRepository(
         reconciler.reconcile()
     }
 
-    /**
-     * Archives a medication and all its active schedules
-     * Uses a transaction to ensure atomic operation
-     */
-    suspend fun archive(medicationId: Int) {
-        transactionRunner.run {
-            medicationDao.archive(medicationId)
-            val schedules = scheduleDao.getByMedicationId(medicationId).first()
-            schedules.forEach { schedule ->
-                if (!schedule.isArchived) {
-                    scheduleDao.archive(schedule.id)
-                }
-            }
+    /** Archives a medication and its schedules. Past days keep their doses. */
+    suspend fun archive(medicationId: Int, choices: Map<DoseKey, DueDoseChoice> = emptyMap()) =
+        withContext(NonCancellable) {
+            editor.apply(
+                DefinitionChange(
+                    medicationId,
+                    schedule = { it.copy(isArchived = true) },
+                    medication = { it.copy(isArchived = true) },
+                ),
+                choices,
+            )
+            compactDisplayOrder()
+            reconciler.reconcile()
         }
-        compactDisplayOrder()
-        reconciler.reconcile()
-    }
 
-    /**
-     * Unarchives a medication and all its archived schedules
-     * Uses a transaction to ensure atomic operation
-     */
+    /** Unarchives a medication and its schedules. The archived days stay empty. */
     suspend fun unarchive(medicationId: Int) = withContext(NonCancellable) {
-        // The archived span was never reminded about, so it must not resolve as unlogged.
-        resolver.startFreshAfter {
-            transactionRunner.run {
-                medicationDao.unarchive(medicationId)
-                val schedules = scheduleDao.getByMedicationId(medicationId).first()
-                schedules.filter { it.isArchived }.onEach { scheduleDao.unarchive(it.id) }.map { it.id }
-            }
-        }
-        // Refresh alarms to reschedule alarms for unarchived schedules
+        editor.apply(
+            DefinitionChange(
+                medicationId,
+                schedule = { it.copy(isArchived = false) },
+                medication = { it.copy(isArchived = false) },
+            ),
+        )
         reconciler.reconcile()
     }
 
