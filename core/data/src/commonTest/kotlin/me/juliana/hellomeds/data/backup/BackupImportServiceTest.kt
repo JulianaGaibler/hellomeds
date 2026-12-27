@@ -37,6 +37,7 @@ class BackupImportServiceTest {
     private lateinit var stockAdjDao: FakeStockAdjustmentDao
     private lateinit var reconciler: NoOpReconciler
     private lateinit var service: BackupImportService
+    private lateinit var stock: FakeStock
 
     @BeforeTest
     fun setup() {
@@ -47,6 +48,7 @@ class BackupImportServiceTest {
         stockAdjDao = FakeStockAdjustmentDao()
         reconciler = NoOpReconciler()
         val transactionRunner = SnapshotTransactionRunner(historyDao, stockAdjDao, scheduleDao, medDao)
+        stock = FakeStock(medDao, stockAdjDao, historyDao, scheduleDao, transactionRunner)
         service = BackupImportService(
             transactionRunner,
             medDao,
@@ -55,6 +57,8 @@ class BackupImportServiceTest {
             historyDao,
             stockAdjDao,
             reconciler,
+            stock.reader,
+            stock.repository,
         )
     }
 
@@ -500,13 +504,20 @@ class BackupImportServiceTest {
         val result = service.executeImport(
             backup(
                 labels = listOf(label("Silent")),
-                medications = listOf(med("Aspirin", stockAdjustments = adjustments)),
+                medications = listOf(
+                    med(
+                        "Aspirin",
+                        stock = BackupStockSettings(trackingEnabled = true, trackingPrecision = "EXACT"),
+                        stockAdjustments = adjustments,
+                    ),
+                ),
             ),
             decisions = mapOf(0 to ImportDecision.IMPORT_AS_NEW),
         )
 
-        assertEquals(2, result.stockAdjustmentsImported)
-        assertEquals(2, stockAdjDao.adjustments.size)
+        // The deduction belongs to the log now, and a count keeps the old level.
+        assertEquals(1, result.stockAdjustmentsImported)
+        assertEquals(29.0, stock.reader.level(medDao.medications.single()).total)
         // All adjustments reference the imported medication
         assertTrue(stockAdjDao.adjustments.all { it.medicationId == medDao.medications[0].id })
     }
@@ -537,7 +548,7 @@ class BackupImportServiceTest {
             me.juliana.hellomeds.data.database.entities.StockAdjustment(
                 id = 1,
                 medicationId = 10,
-                quantityChange = 30.0,
+                quantity = 30.0,
                 adjustmentType = "INITIAL_STOCK",
             ),
         )
@@ -549,14 +560,20 @@ class BackupImportServiceTest {
         service.executeImport(
             backup(
                 labels = listOf(label("Silent")),
-                medications = listOf(med("Aspirin", stockAdjustments = newAdjustments)),
+                medications = listOf(
+                    med(
+                        "Aspirin",
+                        stock = BackupStockSettings(trackingEnabled = true, trackingPrecision = "EXACT"),
+                        stockAdjustments = newAdjustments,
+                    ),
+                ),
             ),
             decisions = mapOf(0 to ImportDecision.REPLACE),
         )
 
-        // Old adjustment (30.0) deleted, new one (60.0) inserted
-        assertEquals(1, stockAdjDao.adjustments.size)
-        assertEquals(60.0, stockAdjDao.adjustments[0].quantityChange)
+        // The old events are gone, and the level is the backup's
+        assertTrue(stockAdjDao.adjustments.none { it.quantity == 30.0 })
+        assertEquals(60.0, stock.reader.level(medDao.medications.single()).total)
     }
 
     @Test
@@ -626,28 +643,6 @@ class BackupImportServiceTest {
     }
 
     @Test
-    fun executeImport_replace_reconcilesCachedStock() = runTest {
-        labelDao.seed(existingLabel(1, "Silent"))
-        medDao.seed(existingMed(10, "Aspirin"))
-
-        val newAdjustments = listOf(
-            BackupStockAdjustment(quantityChange = 60.0, adjustmentType = "INITIAL_STOCK"),
-            BackupStockAdjustment(quantityChange = -5.0, adjustmentType = "INTAKE"),
-        )
-
-        service.executeImport(
-            backup(
-                labels = listOf(label("Silent")),
-                medications = listOf(med("Aspirin", stockAdjustments = newAdjustments)),
-            ),
-            decisions = mapOf(0 to ImportDecision.REPLACE),
-        )
-
-        // Cached stock should match the ledger sum (60 - 5 = 55)
-        assertEquals(55.0, medDao.medications[0].currentStockQuantity)
-    }
-
-    @Test
     fun executeImport_replace_stockSettingsButNoAdjustments_setsLedgerToBackupLevel() = runTest {
         labelDao.seed(existingLabel(1, "Silent"))
         medDao.seed(existingMed(10, "Aspirin"))
@@ -656,7 +651,7 @@ class BackupImportServiceTest {
             me.juliana.hellomeds.data.database.entities.StockAdjustment(
                 id = 1,
                 medicationId = 10,
-                quantityChange = 30.0,
+                quantity = 30.0,
                 adjustmentType = "INITIAL_STOCK",
             ),
         )
@@ -678,26 +673,24 @@ class BackupImportServiceTest {
             decisions = mapOf(0 to ImportDecision.REPLACE),
         )
 
-        // Stock is computed from the ledger, so a correction brings it to the backup's level.
-        assertEquals(50.0, medDao.medications[0].currentStockQuantity)
-        assertEquals(50.0, stockAdjDao.getCurrentStock(medDao.medications[0].id))
+        assertEquals(50.0, stock.reader.level(medDao.medications.single()).total)
     }
 
     @Test
     fun executeImport_replace_backupWithoutHistoryOrLedger_keepsLocalData() = runTest {
         labelDao.seed(existingLabel(1, "Silent"))
         medDao.seed(
-            existingMed(10, "Aspirin").copy(stockTrackingEnabled = true, currentStockQuantity = 20.0),
+            existingMed(10, "Aspirin").copy(stockTrackingEnabled = true),
         )
         scheduleDao.seed(existingSchedule(5, 10))
-        val historyId = historyDao.insert(
-            me.juliana.hellomeds.data.createHistory(medicationId = 10, scheduleId = 5, scheduledTime = 1000L),
-        ).toInt()
+        historyDao.insert(
+            me.juliana.hellomeds.data.createHistory(medicationId = 10, scheduleId = 5, scheduledTime = 1000L)
+                .copy(covered = 1.0),
+        )
         stockAdjDao.insert(
             me.juliana.hellomeds.data.database.entities.StockAdjustment(
                 medicationId = 10,
-                historyId = historyId,
-                quantityChange = 20.0,
+                quantity = 20.0,
                 adjustmentType = "INITIAL_STOCK",
             ),
         )
@@ -709,9 +702,8 @@ class BackupImportServiceTest {
 
         assertEquals(1, scheduleDao.schedules.size)
         assertEquals(1, historyDao.history.size)
-        assertEquals(20.0, stockAdjDao.getCurrentStock(10))
+        assertEquals(20.0, stock.reader.level(medDao.medications.single()).total)
         assertTrue(medDao.medications.single().stockTrackingEnabled)
-        assertEquals(20.0, medDao.medications.single().currentStockQuantity)
     }
 
     @Test
@@ -772,38 +764,6 @@ class BackupImportServiceTest {
     }
 
     @Test
-    fun executeImport_duplicateHistoryRows_linkStockToExistingRow() = runTest {
-        labelDao.seed(existingLabel(1, "Silent"))
-
-        service.executeImport(
-            backup(
-                labels = listOf(label("Silent")),
-                medications = listOf(
-                    med(
-                        "Aspirin",
-                        schedules = listOf(schedule(1)),
-                        history = listOf(
-                            historyEntry(1).copy(localId = 1),
-                            historyEntry(1).copy(localId = 2),
-                        ),
-                        stockAdjustments = listOf(
-                            BackupStockAdjustment(
-                                quantityChange = -1.0,
-                                adjustmentType = "INTAKE",
-                                historyLocalId = 2,
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-            decisions = emptyMap(),
-        )
-
-        val row = historyDao.history.single()
-        assertEquals(row.id, stockAdjDao.adjustments.single().historyId)
-    }
-
-    @Test
     fun executeImport_scheduleWithInvalidTime_isSkippedAndCounted() = runTest {
         labelDao.seed(existingLabel(1, "Silent"))
 
@@ -835,6 +795,7 @@ class BackupImportServiceTest {
                 med(
                     "Aspirin",
                     schedules = listOf(schedule(1)),
+                    stock = BackupStockSettings(trackingEnabled = true, trackingPrecision = "EXACT"),
                     stockAdjustments = listOf(BackupStockAdjustment(quantityChange = 5.0)),
                 ),
             ),
@@ -846,76 +807,6 @@ class BackupImportServiceTest {
 
         assertTrue(failed)
         assertEquals(listOf(5), scheduleDao.schedules.map { it.id })
-    }
-
-    @Test
-    fun executeImport_historyIdRemapping_stockAdjustmentLinked() = runTest {
-        labelDao.seed(existingLabel(1, "Silent"))
-
-        val backupHistory = listOf(
-            BackupHistory(
-                scheduleId = 1,
-                scheduledTime = "2025-01-01T08:00:00Z",
-                scheduledDose = 1.0,
-                status = "TAKEN",
-                localId = 42,
-            ),
-        )
-        val backupAdjustments = listOf(
-            BackupStockAdjustment(
-                quantityChange = -1.0,
-                adjustmentType = "INTAKE",
-                historyLocalId = 42,
-            ),
-        )
-
-        service.executeImport(
-            backup(
-                labels = listOf(label("Silent")),
-                medications = listOf(
-                    med(
-                        "Aspirin",
-                        schedules = listOf(schedule(1)),
-                        history = backupHistory,
-                        stockAdjustments = backupAdjustments,
-                    ),
-                ),
-            ),
-            decisions = mapOf(0 to ImportDecision.IMPORT_AS_NEW),
-        )
-
-        // The stock adjustment should reference the newly created history record's ID
-        val importedHistoryId = historyDao.history[0].id
-        assertEquals(importedHistoryId, stockAdjDao.adjustments[0].historyId)
-    }
-
-    @Test
-    fun executeImport_oldBackupWithoutLocalId_historyIdRemainsNull() = runTest {
-        labelDao.seed(existingLabel(1, "Silent"))
-
-        // Simulates an older backup that doesn't have localId/historyLocalId
-        val backupHistory = listOf(historyEntry(scheduleId = 1))
-        val backupAdjustments = listOf(
-            BackupStockAdjustment(quantityChange = -1.0, adjustmentType = "INTAKE"),
-        )
-
-        service.executeImport(
-            backup(
-                labels = listOf(label("Silent")),
-                medications = listOf(
-                    med(
-                        "Aspirin",
-                        schedules = listOf(schedule(1)),
-                        history = backupHistory,
-                        stockAdjustments = backupAdjustments,
-                    ),
-                ),
-            ),
-            decisions = mapOf(0 to ImportDecision.IMPORT_AS_NEW),
-        )
-
-        // Without localId, historyId can't be remapped — remains null
-        assertNull(stockAdjDao.adjustments[0].historyId)
     }
 
     @Test

@@ -138,11 +138,13 @@ class StockTrackingViewModel(
         }
     }
 
-    fun recordContainerDepleted(medicationId: Int) {
+    fun recordContainerDepleted(medicationId: Int, removeOne: Boolean) {
         viewModelScope.launch {
-            repository.recordContainerDepleted(medicationId)
+            repository.recordContainerDepleted(medicationId, removeOne)
         }
     }
+
+    suspend fun containerAlreadyDropped(medicationId: Int): Boolean = repository.containerAlreadyDropped(medicationId)
 
     fun getMedicationById(medicationId: Int): Flow<Medication?> {
         return repository.getMedicationById(medicationId)

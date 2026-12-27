@@ -22,7 +22,7 @@ import org.koin.dsl.module
  * Platform-specific formatters and Android-only ViewModels are bound in the app module.
  */
 val sharedUiModule = module {
-    single { StockGraphBuilder(get(), get(), get()) }
+    single { StockGraphBuilder(get(), get(), get(), get(), get()) }
     single { DueDoseGate(get()) }
 
     viewModelOf(::MedicationViewModel)

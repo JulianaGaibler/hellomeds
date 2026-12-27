@@ -8,6 +8,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.flow.first
 import me.juliana.hellomeds.data.preferences.NotificationPreferences
+import me.juliana.hellomeds.data.service.StockAlerts
 import me.juliana.hellomeds.data.service.UnloggedDoseResolver
 import me.juliana.hellomeds.data.util.AppLogger
 import me.juliana.hellomeds.notifications.AlarmReconciler
@@ -35,6 +36,9 @@ class NotificationSchedulerWorker(
         return try {
             // Runs even with notifications disabled so history stays complete for users who only track.
             get<UnloggedDoseResolver>().resolve()
+
+            // Containers drain with time, which nothing else notices.
+            get<StockAlerts>().reconcile()
 
             if (!prefs.notificationsEnabled.first()) {
                 AppLogger.d(TAG, "Notifications disabled, skipping reconciliation")

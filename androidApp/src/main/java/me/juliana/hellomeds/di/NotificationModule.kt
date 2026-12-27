@@ -3,13 +3,11 @@
 
 package me.juliana.hellomeds.di
 
-import me.juliana.hellomeds.data.interfaces.DepletionChecker
-import me.juliana.hellomeds.data.interfaces.LowStockChecker
+import me.juliana.hellomeds.data.interfaces.StockAlertPresenter
 import me.juliana.hellomeds.data.interfaces.ScheduleReconciler
 import me.juliana.hellomeds.notifications.AlarmReconciler
 import me.juliana.hellomeds.notifications.CycleNotifier
-import me.juliana.hellomeds.notifications.DepletionReminderNotifier
-import me.juliana.hellomeds.notifications.LowStockNotifier
+import me.juliana.hellomeds.notifications.StockAlertNotifier
 import me.juliana.hellomeds.notifications.MissedDoseProcessor
 import me.juliana.hellomeds.notifications.NotificationActionHandler
 import me.juliana.hellomeds.notifications.NotificationBuilder
@@ -33,13 +31,13 @@ val notificationModule = module {
     single {
         AlarmReconciler(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
+            get(),
         )
     }
     single<ScheduleReconciler> { get<AlarmReconciler>() }
     // NotificationActionHandler: 8 collaborators + timeProvider
     single { NotificationActionHandler(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    single<LowStockChecker> { LowStockNotifier(get(), get(), get(), get(), get()) }
-    single<DepletionChecker> { DepletionReminderNotifier(get(), get(), get(), get(), get(), get()) }
+    single<StockAlertPresenter> { StockAlertNotifier(get(), get(), get()) }
     // Platform navigator — opens system settings panels (e.g. SCHEDULE_EXACT_ALARM)
     single { PlatformNavigator(get<android.content.Context>()) }
 }

@@ -12,9 +12,6 @@ import me.juliana.hellomeds.data.dao.ScheduleDao
 import me.juliana.hellomeds.data.dao.StockAdjustmentDao
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.database.entities.StockAdjustment
-import me.juliana.hellomeds.data.interfaces.DepletionChecker
-import me.juliana.hellomeds.data.interfaces.LowStockChecker
-import me.juliana.hellomeds.data.interfaces.StockContainerAnchor
 import me.juliana.hellomeds.data.model.StockRationale
 import me.juliana.hellomeds.data.model.StockStatus
 import me.juliana.hellomeds.data.model.enums.BubbleFlowDirection
@@ -22,9 +19,14 @@ import me.juliana.hellomeds.data.model.enums.MedicationContainer
 import me.juliana.hellomeds.data.model.enums.StockAdjustmentType
 import me.juliana.hellomeds.data.model.enums.TrackingPrecision
 import me.juliana.hellomeds.data.service.StockPrediction
+import me.juliana.hellomeds.data.service.ContainerState
+import me.juliana.hellomeds.data.service.StockAlerts
+import me.juliana.hellomeds.data.service.StockMath
 import me.juliana.hellomeds.data.service.StockPredictionEngine
+import me.juliana.hellomeds.data.service.StockReader
+import me.juliana.hellomeds.data.service.StockSeverity
+import me.juliana.hellomeds.data.service.consumption
 import me.juliana.hellomeds.data.util.AppLogger
-import me.juliana.hellomeds.data.util.StockThresholdCalculator
 import me.juliana.hellomeds.data.util.TransactionRunner
 import kotlin.time.Clock
 import kotlin.math.roundToInt
@@ -34,191 +36,76 @@ class StockTrackingRepository(
     private val stockAdjustmentDao: StockAdjustmentDao,
     private val transactionRunner: TransactionRunner,
     private val scheduleDao: ScheduleDao,
-    private val lowStockNotifier: LowStockChecker,
     private val predictionEngine: StockPredictionEngine,
-    private val medicationHistoryDao: MedicationHistoryDao,
-    private val depletionReminderNotifier: DepletionChecker,
+    private val historyDao: MedicationHistoryDao,
+    private val reader: StockReader,
+    private val alerts: StockAlerts,
     private val clock: Clock = Clock.System,
-) : StockContainerAnchor {
+) {
 
     companion object {
         private const val TAG = "StockTrackingRepository"
     }
 
-    fun getMedicationById(medicationId: Int): Flow<Medication?> {
-        return medicationDao.getById(medicationId)
-    }
+    fun getMedicationById(medicationId: Int): Flow<Medication?> = medicationDao.getById(medicationId)
 
-    fun getTrackedMedications(): Flow<List<Medication>> {
-        return medicationDao.getStockTracked()
-    }
+    fun getTrackedMedications(): Flow<List<Medication>> = medicationDao.getStockTracked()
 
     fun hasAdjustments(medicationId: Int): Flow<Boolean> =
         stockAdjustmentDao.getByMedicationId(medicationId).map { it.isNotEmpty() }
 
-    fun getCurrentStock(medicationId: Int): Flow<Double?> {
-        return medicationDao.getById(medicationId).map { medication ->
-            medication?.let { calculateCurrentStock(it) }
+    /** Doses for exact tracking, containers for container tracking. */
+    fun getCurrentStock(medicationId: Int): Flow<Double?> = reader.observe(medicationId).map { it?.total }
+
+    /** Adds [quantity] doses, or [quantity] containers for container tracking. */
+    suspend fun recordRefill(medicationId: Int, quantity: Double, notes: String? = null) = write(medicationId) {
+        val containers = it.trackingPrecision == TrackingPrecision.ESTIMATED
+        val entered = when {
+            quantity > 0 -> quantity
+            containers -> 1.0
+            else -> it.packagingQuantity ?: quantity
+        }
+        insert(
+            it,
+            quantity = if (containers) entered * (it.packagingQuantity ?: 1.0) else entered,
+            type = StockAdjustmentType.REFILL,
+            notes = notes,
+        )
+        medicationDao.updateDepletionAlertSent(medicationId, false)
+        // A refill of nothing starts a new container.
+        if (containers && reader.level(it).total <= entered) {
+            medicationDao.update(it.copy(containerStartedAt = now()))
         }
     }
 
+    /** The user counted [newQuantity] doses. */
+    suspend fun recordCorrection(medicationId: Int, newQuantity: Double, notes: String? = null) =
+        write(medicationId) { userCount(it, newQuantity, notes = notes) }
+
     /**
-     * Record dose consumption.
-     * EXACT: simple ledger entry.
-     * ESTIMATED: no-op (doses don't touch stock, prediction handles it).
-     *
-     * [takenTime] is when the dose was actually taken (not necessarily now). The stock
-     * graph groups adjustments by their local calendar day, so backdated logs must carry
-     * the real takenTime — otherwise a Monday dose logged on Tuesday shows up on Tuesday.
+     * The open container is used up. If the estimate already dropped it, the count stays unless
+     * [removeOne].
      */
-    suspend fun recordDoseConsumption(
-        medicationId: Int,
-        historyId: Int,
-        doseQuantity: Double,
-        takenTime: Long = clock.now().toEpochMilliseconds(),
-    ) {
-        try {
-            val medication = medicationDao.getById(medicationId).first()
-            if (medication?.stockTrackingEnabled != true) return
-
-            // ESTIMATED: doses don't decrement stock
-            if (medication.trackingPrecision == TrackingPrecision.ESTIMATED) return
-
-            transactionRunner.run {
-                stockAdjustmentDao.insert(
-                    StockAdjustment(
-                        medicationId = medicationId,
-                        historyId = historyId,
-                        quantityChange = -doseQuantity,
-                        timestamp = takenTime,
-                        adjustmentType = StockAdjustmentType.INTAKE.value,
-                    ),
-                )
-                updateCachedStock(medicationId)
-            }
-
-            AppLogger.d(TAG, "Recorded dose consumption: medicationId=$medicationId, dose=$doseQuantity")
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Failed to record dose consumption", e)
-            throw e
-        }
+    suspend fun recordContainerDepleted(medicationId: Int, removeOne: Boolean = false) = write(medicationId) {
+        val level = reader.level(it)
+        val capacity = it.packagingQuantity
+        val (quantity, containers) = StockMath.finishContainer(
+            ContainerState(level.doses ?: level.total, level.expected),
+            capacity,
+            removeOne,
+        )
+        userCount(it, quantity, containers, StockAdjustmentType.CONTAINER_DEPLETED)
+        medicationDao.update(it.copy(containerStartedAt = now(), lastUserCountAt = now()))
     }
 
-    /**
-     * Record a refill.
-     * EXACT: positive ledger entry (quantity in doses).
-     * ESTIMATED: positive ledger entry (default = 1 container).
-     */
-    suspend fun recordRefill(medicationId: Int, quantity: Double, notes: String? = null) {
-        transactionRunner.run {
-            val medication = medicationDao.getById(medicationId).first()
-                ?: throw IllegalArgumentException("Medication not found: $medicationId")
-
-            val refillQuantity = if (quantity > 0) {
-                quantity
-            } else {
-                if (medication.trackingPrecision == TrackingPrecision.ESTIMATED) {
-                    1.0
-                } else {
-                    medication.packagingQuantity ?: quantity
-                }
-            }
-
-            stockAdjustmentDao.insert(
-                StockAdjustment(
-                    medicationId = medicationId,
-                    quantityChange = refillQuantity,
-                    adjustmentType = StockAdjustmentType.REFILL.value,
-                    notes = notes,
-                ),
-            )
-            updateCachedStock(medicationId)
-            medicationDao.updateDepletionAlertSent(medicationId, false)
-            AppLogger.d(TAG, "Recorded refill: medicationId=$medicationId, quantity=$refillQuantity")
-        }
-        try {
-            lowStockNotifier.checkAndNotify(medicationId)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-        }
-        try {
-            depletionReminderNotifier.checkAndNotify(medicationId)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
-        }
+    /** True when finishing a container keeps the count, so "one fewer" is worth offering. */
+    suspend fun containerAlreadyDropped(medicationId: Int): Boolean {
+        val medication = medicationDao.getByIdSync(medicationId) ?: return false
+        if (medication.packagingQuantity == null) return false
+        val level = reader.level(medication)
+        return level.total > 0 && level.total < level.expected
     }
 
-    /**
-     * Record a manual correction.
-     * Both modes: ledger delta to reach newQuantity.
-     */
-    suspend fun recordCorrection(medicationId: Int, newQuantity: Double, notes: String? = null) {
-        transactionRunner.run {
-            val currentStock = stockAdjustmentDao.getCurrentStock(medicationId) ?: 0.0
-            val delta = newQuantity - currentStock
-            stockAdjustmentDao.insert(
-                StockAdjustment(
-                    medicationId = medicationId,
-                    quantityChange = delta,
-                    adjustmentType = StockAdjustmentType.MANUAL_CORRECTION.value,
-                    notes = notes,
-                ),
-            )
-            updateCachedStock(medicationId)
-            medicationDao.updateDepletionAlertSent(medicationId, false)
-            AppLogger.d(TAG, "Recorded correction: medicationId=$medicationId, newQuantity=$newQuantity")
-        }
-        try {
-            lowStockNotifier.checkAndNotify(medicationId)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-        }
-        try {
-            depletionReminderNotifier.checkAndNotify(medicationId)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
-        }
-    }
-
-    /**
-     * Mark a container as depleted (ESTIMATED mode only).
-     * Creates a CONTAINER_DEPLETED entry with quantityChange = -1.
-     */
-    suspend fun recordContainerDepleted(medicationId: Int) {
-        transactionRunner.run {
-            stockAdjustmentDao.insert(
-                StockAdjustment(
-                    medicationId = medicationId,
-                    quantityChange = -1.0,
-                    adjustmentType = StockAdjustmentType.CONTAINER_DEPLETED.value,
-                    notes = "Container marked as depleted",
-                ),
-            )
-            updateCachedStock(medicationId)
-            medicationDao.updateDepletionAlertSent(medicationId, false)
-            // Reset container start date — new container starts now
-            val medication = medicationDao.getById(medicationId).first()
-            if (medication != null) {
-                medicationDao.update(medication.copy(containerStartedAt = clock.now().toEpochMilliseconds()))
-            }
-            AppLogger.d(TAG, "Recorded container depletion: medicationId=$medicationId")
-        }
-        try {
-            lowStockNotifier.checkAndNotify(medicationId)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-        }
-        try {
-            depletionReminderNotifier.checkAndNotify(medicationId)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
-        }
-    }
-
-    /**
-     * Enable stock tracking for a medication.
-     * Both modes: save medication fields + single INITIAL_STOCK ledger entry.
-     */
     suspend fun enableStockTracking(
         medication: Medication,
         trackingPrecision: TrackingPrecision,
@@ -230,118 +117,60 @@ class StockTrackingRepository(
         depletionReminderEnabled: Boolean = false,
         containerStartedAt: Long? = null,
     ) {
+        val openedAt = containerStartedAt ?: now()
+        val updated = medication.copy(
+            stockTrackingEnabled = true,
+            trackingPrecision = trackingPrecision,
+            lowStockThreshold = lowStockThreshold,
+            packagingQuantity = packagingQuantity,
+            medicationContainer = medicationContainer,
+            depletionReminderEnabled = depletionReminderEnabled,
+            containerStartedAt = openedAt,
+            lowStockAlertSent = false,
+            depletionAlertSent = false,
+        )
         transactionRunner.run {
-            val totalStock = if (trackingPrecision == TrackingPrecision.EXACT) {
-                initialQuantity + (sealedContainerCount * (packagingQuantity ?: 0.0))
-            } else {
-                // ESTIMATED: initialQuantity is container count
-                initialQuantity
-            }
-
-            val updated = medication.copy(
-                stockTrackingEnabled = true,
-                trackingPrecision = trackingPrecision,
-                currentStockQuantity = totalStock,
-                lowStockThreshold = lowStockThreshold,
-                packagingQuantity = packagingQuantity,
-                medicationContainer = medicationContainer,
-                depletionReminderEnabled = depletionReminderEnabled,
-                containerStartedAt = containerStartedAt ?: clock.now().toEpochMilliseconds(),
-            )
             medicationDao.update(updated)
-
-            stockAdjustmentDao.insert(
-                StockAdjustment(
-                    medicationId = medication.id,
-                    quantityChange = totalStock,
-                    adjustmentType = StockAdjustmentType.INITIAL_STOCK.value,
-                    notes = "Initial stock setup",
-                ),
-            )
-
-            AppLogger.d(
-                TAG,
-                "Enabled stock tracking: medicationId=${medication.id}, precision=$trackingPrecision, totalStock=$totalStock",
-            )
+            if (trackingPrecision == TrackingPrecision.EXACT) {
+                val total = initialQuantity + sealedContainerCount * (packagingQuantity ?: 0.0)
+                userCount(updated, total, type = StockAdjustmentType.INITIAL_STOCK)
+            } else {
+                // For containers, initialQuantity is the number of containers.
+                val backdated = openedAt < now() - 60_000 && packagingQuantity != null
+                userCount(
+                    updated,
+                    quantity = initialQuantity * (packagingQuantity ?: 1.0),
+                    containers = initialQuantity,
+                    type = StockAdjustmentType.INITIAL_STOCK,
+                    backdatedFrom = openedAt.takeIf { backdated },
+                )
+                if (backdated) reader.settlePendingStart(updated)
+            }
         }
+        alerts.reconcile()
     }
 
-    /**
-     * Calculate unified stock status for a medication.
-     * Both modes: ledger sum + prediction.
-     */
     suspend fun calculateStockStatus(medication: Medication): StockStatus {
         val isEstimated = medication.trackingPrecision == TrackingPrecision.ESTIMATED
-        val totalQuantity = stockAdjustmentDao.getCurrentStock(medication.id) ?: 0.0
+        val level = reader.level(medication)
+        val totalQuantity = level.total
+        val totalDoses = level.doses
 
-        // Fetch schedules once — reused for breakdown, prediction, and rationale
         val schedules = scheduleDao.getByMedicationId(medication.id).first()
             .filter { !it.isEffectivelyArchived() }
-
-        val currentContainerRemaining: Double?
-        val sealedCount: Int
-        val totalDoses: Double?
-
-        if (isEstimated) {
-            if (medication.packagingQuantity != null) {
-                // Fetch reference timestamps for current container estimation
-                val lastDepletion = stockAdjustmentDao.getLatestByTypeForMedication(
-                    medication.id,
-                    StockAdjustmentType.CONTAINER_DEPLETED.value,
-                )
-                val lastInitial = stockAdjustmentDao.getLatestByTypeForMedication(
-                    medication.id,
-                    StockAdjustmentType.INITIAL_STOCK.value,
-                )
-                val lastRefill = stockAdjustmentDao.getLatestByTypeForMedication(
-                    medication.id,
-                    StockAdjustmentType.REFILL.value,
-                )
-                val fallbackTimestamp = maxOf(
-                    lastDepletion?.timestamp ?: 0L,
-                    lastInitial?.timestamp ?: 0L,
-                    lastRefill?.timestamp ?: 0L,
-                )
-
-                val breakdown = StockPredictionEngine.estimateContainerBreakdown(
-                    totalContainers = totalQuantity,
-                    packagingQuantity = medication.packagingQuantity,
-                    containerStartedAt = medication.containerStartedAt,
-                    fallbackReferenceTimestamp = fallbackTimestamp,
-                    schedules = schedules,
-                )
-                currentContainerRemaining = breakdown.currentContainerRemaining
-                sealedCount = breakdown.sealedCount
-                totalDoses = breakdown.totalDoses
-            } else {
-                // ESTIMATED without packagingQuantity: can't predict
-                currentContainerRemaining = null
-                sealedCount = (totalQuantity - 1).coerceAtLeast(0.0).toInt()
-                totalDoses = null
-            }
-        } else {
-            // EXACT: derived from ledger sum
-            val (derivedRemaining, derivedSealedCount) = StockPredictionEngine.deriveContainerBreakdown(
-                totalQuantity,
-                medication.packagingQuantity,
-            )
-            currentContainerRemaining =
-                if (medication.packagingQuantity != null) derivedRemaining else null
-            sealedCount = derivedSealedCount
-            totalDoses = totalQuantity
-        }
 
         val prediction = if (totalDoses != null) {
             predictionEngine.predict(
                 medication = medication,
                 totalDoses = totalDoses,
                 schedules = schedules,
+                upcoming = reader.upcoming(medication),
             )
         } else {
             StockPrediction.EMPTY
         }
 
-        val severity = StockThresholdCalculator.getStockSeverity(medication, totalQuantity)
+        val severity = StockSeverity.of(medication, totalQuantity)
 
         // Build structured rationale (formatted in UI layer for localization)
         val rationale = if (totalDoses != null && totalDoses > 0) {
@@ -362,8 +191,8 @@ class StockTrackingRepository(
 
         return StockStatus(
             totalQuantity = totalQuantity,
-            sealedContainerCount = sealedCount,
-            currentContainerRemaining = currentContainerRemaining,
+            sealedContainerCount = level.sealed,
+            currentContainerRemaining = level.openRemaining,
             daysRemaining = prediction.centerDaysRemaining,
             severity = severity,
             runOutDate = prediction.runOutDate,
@@ -377,98 +206,18 @@ class StockTrackingRepository(
     /**
      * Get stock adjustment by history record ID.
      */
-    suspend fun getAdjustmentByHistoryId(historyId: Int): StockAdjustment? {
-        return stockAdjustmentDao.getByHistoryId(historyId)
-    }
-
-    /**
-     * Update an existing stock adjustment's quantity and (optionally) its timestamp.
-     *
-     * Pass [takenTime] when the underlying history record's takenTime changed — the ledger
-     * timestamp must track it so the stock graph groups the adjustment on the correct day.
-     */
-    suspend fun updateAdjustment(adjustmentId: Int, newQuantityChange: Double, takenTime: Long? = null) {
-        transactionRunner.run {
-            val adj = stockAdjustmentDao.getById(adjustmentId) ?: return@run
-
-            val updated = adj.copy(
-                quantityChange = newQuantityChange,
-                timestamp = takenTime ?: adj.timestamp,
-            )
-            stockAdjustmentDao.update(updated)
-
-            updateCachedStock(adj.medicationId)
-            AppLogger.d(TAG, "Updated adjustment: id=$adjustmentId, newQuantityChange=$newQuantityChange")
-        }
-    }
-
-    /**
-     * Reverse stock adjustment when deleting a history record.
-     */
-    suspend fun reverseStockAdjustment(historyId: Int) {
-        transactionRunner.run {
-            val medicationId = stockAdjustmentDao.getByHistoryId(historyId)?.medicationId
-
-            stockAdjustmentDao.deleteByHistoryId(historyId)
-
-            if (medicationId != null) {
-                updateCachedStock(medicationId)
-            }
-
-            AppLogger.d(TAG, "Reversed stock adjustment for history=$historyId")
-        }
-    }
-
-    /**
-     * Get medications with stock below their low stock threshold.
-     */
-    fun getLowStockMedications(): Flow<List<Medication>> {
-        return medicationDao.getActive().map { medications ->
-            medications.filter { medication ->
-                if (!medication.stockTrackingEnabled || medication.lowStockThreshold == null) {
-                    false
-                } else {
-                    val effectiveStock =
-                        StockThresholdCalculator.calculateEffectiveStock(medication, stockAdjustmentDao)
-                    effectiveStock <= medication.lowStockThreshold
-                }
-            }
-        }
-    }
-
-    /**
-     * Calculate current stock for a medication.
-     * Both modes: ledger sum.
-     */
-    suspend fun calculateCurrentStock(medication: Medication): Double {
-        return stockAdjustmentDao.getCurrentStock(medication.id) ?: 0.0
-    }
-
-    /**
-     * Delete all stock tracking records for a medication.
-     */
     suspend fun deleteAllTrackingData(medicationId: Int) {
         transactionRunner.run {
             stockAdjustmentDao.deleteByMedicationId(medicationId)
+            medicationDao.updateLastUserCountAt(medicationId, null)
         }
-    }
-
-    private suspend fun updateCachedStock(medicationId: Int) {
-        val newStock = stockAdjustmentDao.getCurrentStock(medicationId) ?: 0.0
-        medicationDao.updateCachedStockQuantity(medicationId, newStock)
+        alerts.reconcile()
     }
 
     suspend fun updateLowStockThreshold(medicationId: Int, threshold: Double?) {
-        val medication = medicationDao.getById(medicationId).first()
-            ?: return
-        val updated = medication.copy(lowStockThreshold = threshold)
-        medicationDao.update(updated)
-        medicationDao.updateLowStockAlertSent(medicationId, false)
-        try {
-            lowStockNotifier.checkAndNotify(medicationId)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-        }
+        val medication = medicationDao.getByIdSync(medicationId) ?: return
+        medicationDao.update(medication.copy(lowStockThreshold = threshold, lowStockAlertSent = false))
+        alerts.reconcile()
     }
 
     suspend fun updateContainerType(medicationId: Int, container: MedicationContainer?) {
@@ -486,18 +235,23 @@ class StockTrackingRepository(
         medicationDao.update(updated)
     }
 
-    suspend fun updatePackagingQuantity(medicationId: Int, newQuantity: Double?) {
-        val medication = medicationDao.getById(medicationId).first()
-            ?: return
-        // Spacer positions are validated against a specific qty — any qty change invalidates them.
-        // Reset to auto rather than risk a stale-snap-back if the user later restores the old qty.
-        val clearLayout = newQuantity != medication.packagingQuantity
-        val updated = medication.copy(
-            packagingQuantity = newQuantity,
-            bubbleManualLayout = if (clearLayout) null else medication.bubbleManualLayout,
-        )
-        medicationDao.update(updated)
-        updateCachedStock(medicationId)
+    /** Changes the capacity, which re-counts the containers on hand. */
+    suspend fun updatePackagingQuantity(medicationId: Int, newQuantity: Double?) = write(medicationId) {
+        // Spacer positions are validated against a specific quantity.
+        val layout = it.bubbleManualLayout.takeIf { _ -> newQuantity == it.packagingQuantity }
+        val updated = it.copy(packagingQuantity = newQuantity, bubbleManualLayout = layout)
+        if (it.trackingPrecision == TrackingPrecision.ESTIMATED && newQuantity != it.packagingQuantity) {
+            val level = reader.level(it)
+            val quantity = when {
+                newQuantity == null -> level.total
+                level.openRemaining == null -> level.total * newQuantity
+                else -> level.sealed * newQuantity + minOf(level.openRemaining, newQuantity)
+            }
+            medicationDao.update(updated)
+            syntheticCount(updated, quantity, level.expected)
+        } else {
+            medicationDao.update(updated)
+        }
     }
 
     suspend fun updateBubbleLayout(medicationId: Int, manualLayout: String?, flow: BubbleFlowDirection) {
@@ -505,195 +259,108 @@ class StockTrackingRepository(
     }
 
     suspend fun updateDepletionReminderEnabled(medicationId: Int, enabled: Boolean) {
-        val medication = medicationDao.getById(medicationId).first()
-            ?: return
-        val updated = medication.copy(depletionReminderEnabled = enabled)
-        medicationDao.update(updated)
-        if (!enabled) {
-            medicationDao.updateDepletionAlertSent(medicationId, false)
-            try {
-                depletionReminderNotifier.checkAndNotify(medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
-            }
-        }
+        val medication = medicationDao.getByIdSync(medicationId) ?: return
+        medicationDao.update(medication.copy(depletionReminderEnabled = enabled))
+        alerts.reconcile()
     }
 
-    suspend fun setSealedContainerCount(medicationId: Int, desiredCount: Int) {
-        transactionRunner.run {
-            val medication = medicationDao.getById(medicationId).first()
-                ?: return@run
-
-            val packagingQty = medication.packagingQuantity ?: return@run
-            val currentStock = stockAdjustmentDao.getCurrentStock(medicationId) ?: 0.0
-
-            if (medication.trackingPrecision == TrackingPrecision.ESTIMATED) {
-                // ESTIMATED: sealed = total - 1 (the one in use)
-                val desiredStock = (desiredCount + 1).toDouble()
-                val delta = desiredStock - currentStock
-                if (delta != 0.0) {
-                    stockAdjustmentDao.insert(
-                        StockAdjustment(
-                            medicationId = medicationId,
-                            quantityChange = delta,
-                            adjustmentType = if (delta > 0) {
-                                StockAdjustmentType.REFILL.value
-                            } else {
-                                StockAdjustmentType.MANUAL_CORRECTION.value
-                            },
-                            notes = "Sealed container count adjusted",
-                        ),
-                    )
-                    updateCachedStock(medicationId)
-                }
+    suspend fun setSealedContainerCount(medicationId: Int, desiredCount: Int) = write(medicationId) {
+        val level = reader.level(it)
+        if (it.trackingPrecision == TrackingPrecision.ESTIMATED) {
+            val capacity = it.packagingQuantity
+            val quantity = if (capacity == null) {
+                desiredCount + 1.0
             } else {
-                // EXACT: adjust total stock via ledger to match desired sealed count
-                val (currentRemaining, _) = StockPredictionEngine.deriveContainerBreakdown(
-                    currentStock,
-                    packagingQty,
-                )
-                val desiredStock = currentRemaining + desiredCount * packagingQty
-                val delta = desiredStock - currentStock
-                if (delta != 0.0) {
-                    stockAdjustmentDao.insert(
-                        StockAdjustment(
-                            medicationId = medicationId,
-                            quantityChange = delta,
-                            adjustmentType = if (delta > 0) {
-                                StockAdjustmentType.REFILL.value
-                            } else {
-                                StockAdjustmentType.MANUAL_CORRECTION.value
-                            },
-                            notes = "Sealed container count adjusted",
-                        ),
-                    )
-                    updateCachedStock(medicationId)
-                }
+                desiredCount * capacity + (level.openRemaining?.takeIf { open -> open > 0 } ?: capacity)
             }
-        }
-        try {
-            lowStockNotifier.checkAndNotify(medicationId)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-        }
-        try {
-            depletionReminderNotifier.checkAndNotify(medicationId)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
+            userCount(it, quantity, desiredCount + 1.0)
+        } else {
+            val capacity = it.packagingQuantity ?: return@write
+            userCount(it, (level.openRemaining ?: 0.0) + desiredCount * capacity)
         }
     }
 
-    /**
-     * Adjust the estimated stock level for the current container.
-     *
-     * Back-calculates [containerStartedAt] from the user's desired remaining dose count,
-     * then atomically updates both [packagingQuantity] and [containerStartedAt].
-     *
-     * ESTIMATED mode only.
-     */
+    /** The user set the capacity and what is left in the open container. */
     suspend fun adjustEstimatedStockLevel(
         medicationId: Int,
         newPackagingQuantity: Double,
         newDesiredRemaining: Double,
-    ) {
+    ) = write(medicationId) {
+        val sealed = reader.level(it).sealed
+        val updated = it.copy(packagingQuantity = newPackagingQuantity)
+        medicationDao.update(updated)
+        userCount(updated, sealed * newPackagingQuantity + newDesiredRemaining, sealed + 1.0)
+    }
+
+    fun getDailyConsumptionFlow(medicationId: Int): Flow<Double> =
+        scheduleDao.getByMedicationId(medicationId).map { schedules ->
+            StockPredictionEngine.dailyConsumption(schedules.filter { !it.isEffectivelyArchived() })
+        }
+
+    private fun now() = clock.now().toEpochMilliseconds()
+
+    private suspend fun write(medicationId: Int, block: suspend (Medication) -> Unit) {
         transactionRunner.run {
-            val medication = medicationDao.getById(medicationId).first()
-                ?: return@run
-
-            val schedules = scheduleDao.getByMedicationId(medicationId).first()
-                .filter { !it.isEffectivelyArchived() }
-            val dailyRate = StockPredictionEngine.dailyConsumption(schedules)
-
-            val newContainerStartedAt = StockPredictionEngine.backCalculateContainerStartedAt(
-                packagingQuantity = newPackagingQuantity,
-                desiredRemaining = newDesiredRemaining,
-                dailyConsumption = dailyRate,
-            )
-
-            val updated = medication.copy(
-                packagingQuantity = newPackagingQuantity,
-                containerStartedAt = newContainerStartedAt,
-            )
-            medicationDao.update(updated)
-            medicationDao.updateDepletionAlertSent(medicationId, false)
-            AppLogger.d(
-                TAG,
-                "Adjusted estimated stock level: medicationId=$medicationId, " +
-                    "packagingQty=$newPackagingQuantity, remaining=$newDesiredRemaining, " +
-                    "containerStartedAt=$newContainerStartedAt",
-            )
+            val medication = medicationDao.getByIdSync(medicationId)
+                ?: throw IllegalArgumentException("Medication not found: $medicationId")
+            block(medication)
         }
-        try {
-            lowStockNotifier.checkAndNotify(medicationId)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-        }
-        try {
-            depletionReminderNotifier.checkAndNotify(medicationId)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
-        }
+        AppLogger.d(TAG, "Stock changed: medicationId=$medicationId")
+        alerts.reconcile()
     }
 
-    /**
-     * Get daily consumption for a medication as a reactive Flow.
-     * Recomputes when schedules change.
-     */
-    fun getDailyConsumptionFlow(medicationId: Int): Flow<Double> {
-        return scheduleDao.getByMedicationId(medicationId).map { schedules ->
-            StockPredictionEngine.dailyConsumption(
-                schedules.filter { !it.isEffectivelyArchived() },
-            )
-        }
-    }
-
-    // ── StockContainerAnchor ────────────────────────────────────────────
-
-    override suspend fun snapshotBeforeRateChange(medicationId: Int): Double? {
-        val medication = medicationDao.getById(medicationId).first() ?: return null
-        if (medication.trackingPrecision != TrackingPrecision.ESTIMATED) return null
-        val pkgQty = medication.packagingQuantity ?: return null
-        if (medication.containerStartedAt == null) return null
-
-        val totalContainers = stockAdjustmentDao.getCurrentStock(medicationId) ?: return null
-        val schedules = scheduleDao.getByMedicationId(medicationId).first()
-            .filter { !it.isEffectivelyArchived() }
-
-        val breakdown = StockPredictionEngine.estimateContainerBreakdown(
-            totalContainers = totalContainers,
-            packagingQuantity = pkgQty,
-            containerStartedAt = medication.containerStartedAt,
-            fallbackReferenceTimestamp = 0L,
-            schedules = schedules,
+    private suspend fun insert(
+        medication: Medication,
+        quantity: Double,
+        type: StockAdjustmentType,
+        notes: String? = null,
+        containers: Double? = null,
+        backdatedFrom: Long? = null,
+    ) {
+        // Any later entry replaces a container start that still waits for a schedule.
+        stockAdjustmentDao.getByMedicationIdSync(medication.id)
+            .filter { it.backdatedFrom != null }
+            .forEach { stockAdjustmentDao.update(it.copy(backdatedFrom = null)) }
+        stockAdjustmentDao.insert(
+            StockAdjustment(
+                medicationId = medication.id,
+                quantity = quantity,
+                timestamp = now(),
+                adjustmentType = type.value,
+                notes = notes,
+                statedContainers = containers,
+                backdatedFrom = backdatedFrom,
+            ),
         )
-        return breakdown.currentContainerRemaining
     }
 
-    override suspend fun reanchorAfterRateChange(medicationId: Int, previousRemaining: Double?) {
-        if (previousRemaining == null) return
-        try {
-            val medication = medicationDao.getById(medicationId).first() ?: return
-            val pkgQty = medication.packagingQuantity ?: return
+    /** A number the user typed. It includes everything logged so far. */
+    private suspend fun userCount(
+        medication: Medication,
+        quantity: Double,
+        containers: Double? = null,
+        type: StockAdjustmentType = StockAdjustmentType.MANUAL_CORRECTION,
+        notes: String? = null,
+        backdatedFrom: Long? = null,
+    ) {
+        val estimated = medication.trackingPrecision == TrackingPrecision.ESTIMATED
+        val stated = containers ?: StockMath.containers(quantity, medication.packagingQuantity).takeIf { estimated }
+        insert(medication, quantity, type, notes, stated, backdatedFrom)
+        cover(medication.id, resetExempt = true)
+        medicationDao.updateLastUserCountAt(medication.id, now())
+        medicationDao.updateDepletionAlertSent(medication.id, false)
+    }
 
-            val newSchedules = scheduleDao.getByMedicationId(medicationId).first()
-                .filter { !it.isEffectivelyArchived() }
-            val newDailyRate = StockPredictionEngine.dailyConsumption(newSchedules)
+    /** A count the app derives when something else changes what the old numbers mean. */
+    suspend fun syntheticCount(medication: Medication, quantity: Double, containers: Double?) {
+        insert(medication, quantity, StockAdjustmentType.MANUAL_CORRECTION, containers = containers)
+        cover(medication.id, resetExempt = false)
+    }
 
-            val newContainerStartedAt = StockPredictionEngine.backCalculateContainerStartedAt(
-                packagingQuantity = pkgQty,
-                desiredRemaining = previousRemaining,
-                dailyConsumption = newDailyRate,
-            )
-
-            medicationDao.update(medication.copy(containerStartedAt = newContainerStartedAt))
-            AppLogger.d(
-                TAG,
-                "Re-anchored containerStartedAt after rate change: medicationId=$medicationId, " +
-                    "previousRemaining=$previousRemaining, newDailyRate=$newDailyRate, " +
-                    "newContainerStartedAt=$newContainerStartedAt",
-            )
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Failed to re-anchor containerStartedAt (non-fatal)", e)
+    private suspend fun cover(medicationId: Int, resetExempt: Boolean) {
+        for (record in historyDao.getByMedicationIdSync(medicationId)) {
+            val covered = record.copy(covered = record.consumption, exempt = record.exempt && !resetExempt)
+            if (covered != record) historyDao.update(covered)
         }
     }
 }

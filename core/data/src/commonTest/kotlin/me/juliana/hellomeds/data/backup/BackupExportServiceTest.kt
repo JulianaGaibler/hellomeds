@@ -37,7 +37,16 @@ class BackupExportServiceTest {
         scheduleDao = FakeScheduleDao()
         historyDao = FakeHistoryDao()
         stockAdjDao = FakeStockAdjustmentDao()
-        service = BackupExportService(FakeTransactionRunner(), medDao, labelDao, scheduleDao, historyDao, stockAdjDao)
+        val stock = FakeStock(medDao, stockAdjDao, historyDao, scheduleDao, FakeTransactionRunner())
+        service = BackupExportService(
+            FakeTransactionRunner(),
+            medDao,
+            labelDao,
+            scheduleDao,
+            historyDao,
+            stockAdjDao,
+            stock.reader,
+        )
     }
 
     private fun label(id: Int, name: String) = ImportanceLabel(
@@ -87,7 +96,7 @@ class BackupExportServiceTest {
     private fun adjustment(id: Int, medId: Int, qty: Double) = StockAdjustment(
         id = id,
         medicationId = medId,
-        quantityChange = qty,
+        quantity = qty,
         adjustmentType = "INITIAL_STOCK",
     )
 
@@ -184,21 +193,23 @@ class BackupExportServiceTest {
     @Test
     fun generateBackup_includeHistory_historyAndStockAdjustmentsPresent() = runTest {
         labelDao.seed(label(1, "Silent"))
-        medDao.seed(med(1, "Aspirin"))
+        medDao.seed(med(1, "Aspirin", stockEnabled = true, precision = TrackingPrecision.EXACT))
         historyDao.history.add(history(1, medId = 1, scheduleId = 10))
         stockAdjDao.adjustments.add(adjustment(1, medId = 1, qty = 30.0))
 
         val backup = service.generateBackup(
             selectedMedicationIds = setOf(1),
             includeSchedules = false,
-            includeStockSettings = false,
+            includeStockSettings = true,
             includeHistory = true,
         )
 
         assertEquals(1, backup.medications[0].history.size)
         assertEquals("TAKEN", backup.medications[0].history[0].status)
-        assertEquals(1, backup.medications[0].stockAdjustments.size)
-        assertEquals(30.0, backup.medications[0].stockAdjustments[0].quantityChange)
+        // Released apps would sum events as changes, so they go in their own field.
+        assertTrue(backup.medications[0].stockAdjustments.isEmpty())
+        assertEquals(30.0, backup.medications[0].stockEvents.single().quantity)
+        assertEquals(29.0, backup.medications[0].stock?.currentStockQuantity)
     }
 
     @Test

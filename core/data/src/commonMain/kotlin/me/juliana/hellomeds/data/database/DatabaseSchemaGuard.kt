@@ -3,7 +3,7 @@
 
 package me.juliana.hellomeds.data.database
 
-const val DATABASE_SCHEMA_VERSION = 8
+const val DATABASE_SCHEMA_VERSION = 9
 
 /**
  * Remembers the newest schema version that opened the database, in a plain file beside it.

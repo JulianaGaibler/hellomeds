@@ -13,147 +13,65 @@ import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
+import me.juliana.hellomeds.data.dao.MedicationHistoryDao
 import me.juliana.hellomeds.data.dao.ScheduleDao
 import me.juliana.hellomeds.data.dao.StockAdjustmentDao
 import me.juliana.hellomeds.data.database.entities.Medication
+import me.juliana.hellomeds.data.database.entities.StockAdjustment
 import me.juliana.hellomeds.data.model.StockDataPoint
 import me.juliana.hellomeds.data.model.StockEvent
 import me.juliana.hellomeds.data.model.enums.StockAdjustmentType
 import me.juliana.hellomeds.data.model.enums.TrackingPrecision
 import me.juliana.hellomeds.data.service.StockPrediction
+import me.juliana.hellomeds.data.service.StockMath
 import me.juliana.hellomeds.data.service.StockPredictionEngine
+import me.juliana.hellomeds.data.service.StockReader
 import me.juliana.hellomeds.ui.components.graph.models.StockLine
 import kotlin.time.Clock
 import kotlin.time.Instant
 
 /**
- * Builds [StockLine] graph data from repository data.
- * Separated from StockTrackingRepository to keep the data layer free of Compose dependencies.
+ * Builds [StockLine] graph data. Kept out of the data layer, which stays free of Compose.
  */
 class StockGraphBuilder(
+    private val reader: StockReader,
     private val stockAdjustmentDao: StockAdjustmentDao,
+    private val historyDao: MedicationHistoryDao,
     private val scheduleDao: ScheduleDao,
     private val predictionEngine: StockPredictionEngine,
     private val clock: Clock = Clock.System,
 ) {
 
-    /**
-     * Build a StockLine for the graph from stock adjustment history + future prediction.
-     */
+    /** The stock history up to now and the prediction from there, in doses where they are known. */
     fun getStockGraphLine(medication: Medication): Flow<StockLine> {
-        return stockAdjustmentDao.getByMedicationIdAsc(medication.id).map { adjustments ->
+        return reader.changes(medication.id).map {
+            val medication = it ?: medication
             val isEstimated = medication.trackingPrecision == TrackingPrecision.ESTIMATED
+            val events = stockAdjustmentDao.getByMedicationIdSync(medication.id)
+            val now = clock.now().toEpochMilliseconds()
 
-            // Compute running cumulative sum and build data points
-            var cumulativeSum = 0.0
-            var maxValue = 0.0
-            var minValue = 0.0
-            val dataPoints = adjustments.map { adj ->
-                cumulativeSum += adj.quantityChange
-                val value = cumulativeSum
-                if (value > maxValue) maxValue = value
-                if (value < minValue) minValue = value
-
-                val event: StockEvent? = when (val adjType = StockAdjustmentType.fromValue(adj.adjustmentType)) {
-                    StockAdjustmentType.INTAKE -> StockEvent.DoseTaken(adj.quantityChange)
-                    StockAdjustmentType.REFILL -> StockEvent.Refill(adj.quantityChange)
-                    StockAdjustmentType.MANUAL_CORRECTION -> StockEvent.Adjustment(
-                        adjType.value,
-                        adj.notes,
-                        adj.quantityChange,
-                    )
-
-                    StockAdjustmentType.INITIAL_STOCK -> StockEvent.Adjustment(
-                        adjType.value,
-                        adj.notes,
-                        adj.quantityChange,
-                    )
-
-                    StockAdjustmentType.CONTAINER_DEPLETED -> StockEvent.ContainerSwitch(
-                        medication.medicationContainer,
-                    )
-
-                    else -> null
-                }
-
+            val history = if (isEstimated) {
+                val capacity = medication.packagingQuantity
+                StockMath.containerHistory(events, capacity, reader.uses(medication, events), now)
+            } else {
+                StockMath.exactHistory(events, historyDao.getByMedicationIdSync(medication.id), now)
+            }
+            val dayAlignedPoints = history.map { point ->
                 StockDataPoint(
-                    timestamp = adj.timestamp,
-                    value = value,
+                    timestamp = alignToDay(point.time),
+                    value = point.level,
                     isFuture = false,
-                    event = event,
+                    event = point.event?.let { event -> graphEvent(medication, event) },
                 )
             }
+            val maxValue = history.maxOfOrNull { point -> point.level } ?: 0.0
+            val minValue = minOf(history.minOfOrNull { point -> point.level } ?: 0.0, 0.0)
 
-            // ESTIMATED mode: convert historical container-count values to dose-equivalent
-            // so they share the same y-axis unit as the prediction (which is in doses).
-            val packagingQuantity = medication.packagingQuantity
-            val convertedPoints = if (isEstimated && packagingQuantity != null) {
-                maxValue = 0.0
-                minValue = 0.0
-                dataPoints.map { point ->
-                    val doseValue = point.value * packagingQuantity
-                    if (doseValue > maxValue) maxValue = doseValue
-                    if (doseValue < minValue) minValue = doseValue
-                    point.copy(value = doseValue)
-                }
-            } else {
-                dataPoints
-            }
-
-            // Align all timestamps to noon of their calendar day
-            val dayAlignedPoints = convertedPoints.map { it.copy(timestamp = alignToDay(it.timestamp)) }
-
-            // Generate future prediction via unified engine
-            // ESTIMATED without packagingQuantity: skip prediction (container count alone is meaningless)
-            val currentStock = cumulativeSum.coerceAtLeast(0.0)
-
-            // Fetch schedules once — reused for both dose breakdown and prediction
             val schedules = scheduleDao.getByMedicationId(medication.id).first()
-                .filter { !it.isEffectivelyArchived() }
-
-            val totalDoses = if (isEstimated && packagingQuantity != null) {
-                // Derive fallback reference timestamp from already-loaded adjustments
-                val fallbackTimestamp = adjustments.lastOrNull {
-                    val type = StockAdjustmentType.fromValue(it.adjustmentType)
-                    type == StockAdjustmentType.CONTAINER_DEPLETED ||
-                        type == StockAdjustmentType.INITIAL_STOCK ||
-                        type == StockAdjustmentType.REFILL
-                }?.timestamp ?: 0L
-
-                val breakdown = StockPredictionEngine.estimateContainerBreakdown(
-                    totalContainers = currentStock,
-                    packagingQuantity = packagingQuantity,
-                    containerStartedAt = medication.containerStartedAt,
-                    fallbackReferenceTimestamp = fallbackTimestamp,
-                    schedules = schedules,
-                )
-                breakdown.totalDoses
-            } else if (isEstimated) {
-                null
-            } else {
-                currentStock
-            }
-
-            // Insert a "now" bridge point for ESTIMATED mode with dose conversion.
-            // Historical points show full-container dose equivalents; the "now" point
-            // steps down to the actual estimated remaining doses (accounting for
-            // partial consumption of the open container), bridging to the prediction.
-            val nowBridgePoint = if (isEstimated && packagingQuantity != null && totalDoses != null) {
-                StockDataPoint(
-                    timestamp = alignToDay(clock.now().toEpochMilliseconds()),
-                    value = totalDoses,
-                    isFuture = false,
-                )
-            } else {
-                null
-            }
-
+                .filter { schedule -> !schedule.isEffectivelyArchived() }
+            val totalDoses = reader.level(medication).doses
             val prediction = if (totalDoses != null) {
-                predictionEngine.predict(
-                    medication = medication,
-                    totalDoses = totalDoses,
-                    schedules = schedules,
-                )
+                predictionEngine.predict(medication, totalDoses, schedules, reader.upcoming(medication))
             } else {
                 StockPrediction.EMPTY
             }
@@ -165,8 +83,7 @@ class StockGraphBuilder(
             val alignedUpper =
                 prediction.upperBoundPoints.map { it.copy(timestamp = alignToDay(it.timestamp)) }
 
-            val bridgeList = listOfNotNull(nowBridgePoint)
-            val allPoints = dayAlignedPoints + bridgeList + alignedCenter
+            val allPoints = dayAlignedPoints + alignedCenter
             val futureMax = alignedCenter.maxOfOrNull { it.value } ?: 0.0
             val yMin = if (minValue < 0) minValue * 1.1 else 0.0
             val yMax = maxOf(maxValue, futureMax, medication.packagingQuantity ?: 0.0) * 1.1
@@ -183,6 +100,18 @@ class StockGraphBuilder(
             )
         }.flowOn(Dispatchers.Default)
     }
+
+    private fun graphEvent(medication: Medication, event: StockAdjustment): StockEvent? =
+        when (val type = StockAdjustmentType.fromValue(event.adjustmentType)) {
+            StockAdjustmentType.REFILL -> StockEvent.Refill(event.quantity)
+
+            StockAdjustmentType.MANUAL_CORRECTION, StockAdjustmentType.INITIAL_STOCK ->
+                StockEvent.Adjustment(type.value, event.notes, event.quantity)
+
+            StockAdjustmentType.CONTAINER_DEPLETED -> StockEvent.ContainerSwitch(medication.medicationContainer)
+
+            else -> null
+        }
 
     /**
      * Round a timestamp to noon of its calendar day for day-level graph alignment.

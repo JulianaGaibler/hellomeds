@@ -17,19 +17,14 @@ import kotlinx.datetime.TimeZone
 import me.juliana.hellomeds.data.dao.MedicationDao
 import me.juliana.hellomeds.data.dao.MedicationHistoryDao
 import me.juliana.hellomeds.data.dao.ScheduleDao
-import me.juliana.hellomeds.data.dao.StockAdjustmentDao
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.database.entities.MedicationHistory
 import me.juliana.hellomeds.data.database.entities.Schedule
 import me.juliana.hellomeds.data.interfaces.ScheduleReconciler
 import me.juliana.hellomeds.data.model.ProjectedEvent
-import me.juliana.hellomeds.data.model.enums.StockAdjustmentType
 import me.juliana.hellomeds.data.model.enums.UnloggedDoseAction
 import me.juliana.hellomeds.data.preferences.ResolverStateStore
-import me.juliana.hellomeds.data.repository.StockTrackingRepository
 import me.juliana.hellomeds.data.util.AppLogger
-import me.juliana.hellomeds.data.interfaces.DepletionChecker
-import me.juliana.hellomeds.data.interfaces.LowStockChecker
 import me.juliana.hellomeds.data.util.MissedDoseDetector
 import me.juliana.hellomeds.data.util.TimeProvider
 import me.juliana.hellomeds.data.util.TransactionRunner
@@ -64,10 +59,6 @@ class UnloggedDoseResolver(
     private val timeProvider: TimeProvider,
     private val state: ResolverStateStore,
     private val reconciler: ScheduleReconciler,
-    stockTracking: StockTrackingRepository,
-    private val stockAdjustmentDao: StockAdjustmentDao,
-    private val lowStockNotifier: LowStockChecker,
-    private val depletionNotifier: DepletionChecker,
     private val deviceTimeZone: () -> TimeZone = { TimeZone.currentSystemDefault() },
 ) {
     companion object {
@@ -90,7 +81,7 @@ class UnloggedDoseResolver(
     }
 
     private val mutex = Mutex()
-    private val recorder = DoseRecorder(historyDao, stockTracking)
+    private val recorder = DoseRecorder(historyDao)
 
     /**
      * Resolve every eligible dose since the watermark. Safe to call from any trigger.
@@ -187,30 +178,25 @@ class UnloggedDoseResolver(
 
     private suspend fun write(events: List<ProjectedEvent>, medications: Map<Int, Medication>): Counts {
         if (events.isEmpty()) return Counts()
-        val stockCutoffs = mutableMapOf<Int, Long>()
         return transactionRunner.run {
             var counts = Counts()
+            val countedAt = mutableMapOf<Int, Long?>()
             for (event in events) {
                 val medication = medications[event.medicationId] ?: continue
                 // A record written since the projection wins.
                 if (recorder.find(event) != null) continue
                 val take = medication.unloggedDoseAction == UnloggedDoseAction.TAKE
-                val deduct = take &&
-                    event.scheduledTime > stockCutoffs.getOrPut(event.medicationId) {
-                        latestStockBaseline(event.medicationId)
-                    }
                 recorder.record(
                     event = event,
                     status = if (take) MedicationHistory.STATUS_AUTO_TAKEN else MedicationHistory.STATUS_AUTO_SKIPPED,
                     takenTime = event.scheduledTime.takeIf { take },
                     actualDose = event.dose.takeIf { take },
-                    deductStock = deduct,
+                    countedAt = countedAt.getOrPut(event.medicationId) { latestCount(medication) },
                 )
                 counts += Counts(
                     skipped = if (take) 0 else 1,
                     taken = if (take) 1 else 0,
                     medicationIds = setOf(event.medicationId),
-                    takenMedicationIds = if (take) setOf(event.medicationId) else emptySet(),
                     earliest = event.scheduledTime,
                 )
             }
@@ -218,26 +204,13 @@ class UnloggedDoseResolver(
         }
     }
 
-    /** Timestamp of the newest stock entry that sets the level directly, or 0 if there is none. */
-    private suspend fun latestStockBaseline(medicationId: Int): Long = listOf(
-        StockAdjustmentType.INITIAL_STOCK,
-        StockAdjustmentType.MANUAL_CORRECTION,
-    ).maxOf { type -> stockAdjustmentDao.getLatestByTypeForMedication(medicationId, type.value)?.timestamp ?: 0L }
-
-    /** Low-stock and depletion checks are best effort and run once per medication per run. */
-    private suspend fun checkStock(counts: Counts) {
-        for (medicationId in counts.takenMedicationIds) {
-            try {
-                lowStockNotifier.checkAndNotify(medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-            }
-            try {
-                depletionNotifier.checkAndNotify(medicationId)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
-            }
-        }
+    /** A count made while the clock was ahead is moved to now, so it stops covering new doses. */
+    private suspend fun latestCount(medication: Medication): Long? {
+        val counted = medication.lastUserCountAt ?: return null
+        val now = timeProvider.nowMillis()
+        if (counted <= now) return counted
+        medicationDao.updateLastUserCountAt(medication.id, now)
+        return now
     }
 
     private suspend fun finish(counts: Counts, spanMs: Long): ResolveResult {
@@ -248,7 +221,6 @@ class UnloggedDoseResolver(
         if (spanMs >= AWAY_SUMMARY_MIN_SPAN_MS && counts.written > 0) {
             state.addAwaySummary(counts.skipped, counts.taken)
         }
-        checkStock(counts)
         return ResolveResult(counts.skipped, counts.taken, spanMs, counts.medicationIds)
     }
 
@@ -256,7 +228,6 @@ class UnloggedDoseResolver(
         val skipped: Int = 0,
         val taken: Int = 0,
         val medicationIds: Set<Int> = emptySet(),
-        val takenMedicationIds: Set<Int> = emptySet(),
         val earliest: Long? = null,
     ) {
         val written: Int get() = skipped + taken
@@ -265,7 +236,6 @@ class UnloggedDoseResolver(
             skipped + other.skipped,
             taken + other.taken,
             medicationIds + other.medicationIds,
-            takenMedicationIds + other.takenMedicationIds,
             listOfNotNull(earliest, other.earliest).minOrNull(),
         )
     }

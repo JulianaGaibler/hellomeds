@@ -452,6 +452,10 @@ fun StockTrackingDetailScreenEntry(
         }
     }
 
+    val containerAlreadyDropped by produceState(false, medication, currentStock) {
+        value = stockTrackingViewModel.containerAlreadyDropped(medicationId)
+    }
+
     // Collect graph data
     val stockLine by produceState<StockLine?>(initialValue = null, medication) {
         val med = medication ?: return@produceState
@@ -480,8 +484,9 @@ fun StockTrackingDetailScreenEntry(
             },
             onTopUp = { showTopUpSheet = true },
             onUpdateStock = { showUpdateSheet = true },
-            onContainerDepleted = {
-                stockTrackingViewModel.recordContainerDepleted(medicationId)
+            containerAlreadyDropped = containerAlreadyDropped,
+            onContainerDepleted = { removeOne ->
+                stockTrackingViewModel.recordContainerDepleted(medicationId, removeOne)
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -615,7 +620,6 @@ fun StockTrackingSettingsScreenEntry(
                 val updated = med.copy(
                     stockTrackingEnabled = false,
                     trackingPrecision = null,
-                    currentStockQuantity = null,
                     lowStockThreshold = null,
                     packagingQuantity = null,
                     medicationContainer = null,

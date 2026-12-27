@@ -21,6 +21,7 @@ import me.juliana.hellomeds.data.model.enums.LockScreenVisibility
 import me.juliana.hellomeds.data.preferences.NotificationPreferences
 import me.juliana.hellomeds.data.preferences.ReliabilityPreferences
 import me.juliana.hellomeds.data.service.ScheduleProjector
+import me.juliana.hellomeds.data.service.StockAlerts
 import me.juliana.hellomeds.data.support.ReconcilerDiagnostic
 import me.juliana.hellomeds.data.util.AppLogger
 import me.juliana.hellomeds.shared.Res
@@ -113,6 +114,7 @@ class IOSScheduleReconciler(
     private val sessionManager: IOSNotificationSessionManager,
     private val reliabilityPrefs: ReliabilityPreferences,
     private val cycleNotifier: IOSCycleNotifier,
+    private val stockAlerts: StockAlerts,
     private val clock: Clock = Clock.System,
 ) : ScheduleReconciler {
 
@@ -160,9 +162,11 @@ class IOSScheduleReconciler(
     }
 
     override suspend fun reconcile() = reconcileMutex.withLock {
-        // Runs first because every early return below must still update the cycle notices
+        // These run first because every early return below must still update them
+        stockAlerts.reconcile()
         val cycleCount = cycleNotifier.reschedule(clock.now().toEpochMilliseconds())
-        val eventCeiling = MAX_EVENT_NOTIFICATIONS - cycleCount
+        val stockCount = medicationDao.getAllSuspend().count { it.lowStockCrossingAt != null }
+        val eventCeiling = MAX_EVENT_NOTIFICATIONS - cycleCount - stockCount
 
         // Check if notifications are enabled in user preferences
         val enabled = notificationPrefs.notificationsEnabled.first()

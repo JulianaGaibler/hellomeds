@@ -18,9 +18,8 @@ import me.juliana.hellomeds.data.dao.MedicationHistoryDao
 import me.juliana.hellomeds.data.dao.ScheduleDao
 import me.juliana.hellomeds.data.dao.StockAdjustmentDao
 import me.juliana.hellomeds.data.database.entities.Medication
-import me.juliana.hellomeds.data.database.entities.StockAdjustment
+import me.juliana.hellomeds.data.repository.StockTrackingRepository
 import me.juliana.hellomeds.data.interfaces.ScheduleReconciler
-import me.juliana.hellomeds.data.model.enums.StockAdjustmentType
 import me.juliana.hellomeds.data.model.enums.TrackingPrecision
 import me.juliana.hellomeds.data.util.TimeProvider
 import me.juliana.hellomeds.data.util.TransactionRunner
@@ -48,28 +47,14 @@ class MedicationDataClearer(
     private val scheduleDao: ScheduleDao,
     private val historyDao: MedicationHistoryDao,
     private val stockAdjustmentDao: StockAdjustmentDao,
+    private val reader: StockReader,
+    private val stockTracking: StockTrackingRepository,
     private val transactionRunner: TransactionRunner,
     private val resolver: UnloggedDoseResolver,
     private val reconciler: ScheduleReconciler,
     private val timeProvider: TimeProvider,
     private val deviceTimeZone: () -> TimeZone = { TimeZone.currentSystemDefault() },
 ) {
-    companion object {
-        const val CARRIED_FORWARD_NOTE = "Carried forward"
-
-        private val ESTIMATED_ANCHORS = setOf(
-            StockAdjustmentType.INITIAL_STOCK,
-            StockAdjustmentType.REFILL,
-            StockAdjustmentType.CONTAINER_DEPLETED,
-        ).map { it.value }
-
-        private val EXACT_ANCHORS = setOf(
-            StockAdjustmentType.INITIAL_STOCK,
-            StockAdjustmentType.MANUAL_CORRECTION,
-            StockAdjustmentType.REFILL,
-        ).map { it.value }
-    }
-
     suspend fun clear(medicationId: Int, clearHistory: Boolean, clearStock: Boolean, range: ClearRange) {
         if (!clearHistory && !clearStock) return
         withContext(NonCancellable) {
@@ -78,8 +63,17 @@ class MedicationDataClearer(
                 transactionRunner.run {
                     val medication = medicationDao.getByIdSync(medicationId) ?: return@run
                     val cutoff = cutoff(range)
+                    // The level from before the change, which a new count then preserves.
+                    val level = medication.takeIf { it.stockTrackingEnabled }?.let { reader.level(it) }
                     if (clearHistory) clearHistory(medication, cutoff)
-                    if (clearStock) foldStock(medication, cutoff)
+                    if (clearStock) stockAdjustmentDao.deleteBefore(medication.id, cutoff)
+                    if (level != null) {
+                        stockTracking.syntheticCount(
+                            medication,
+                            level.doses ?: level.total,
+                            level.expected.takeIf { medication.trackingPrecision == TrackingPrecision.ESTIMATED },
+                        )
+                    }
                 }
             }
             reconciler.reconcile()
@@ -97,9 +91,10 @@ class MedicationDataClearer(
     }
 
     private suspend fun clearHistory(medication: Medication, cutoff: Long) {
-        // The depletion reminder counts doses logged since the current container started.
-        val historyCutoff = if (isEstimated(medication) && medication.depletionReminderEnabled) {
-            minOf(cutoff, latestTimestamp(medication.id, ESTIMATED_ANCHORS) ?: cutoff)
+        // The depletion reminder counts doses logged since the current container was opened.
+        val estimated = medication.trackingPrecision == TrackingPrecision.ESTIMATED
+        val historyCutoff = if (estimated && medication.depletionReminderEnabled) {
+            minOf(cutoff, medication.containerStartedAt ?: cutoff)
         } else {
             cutoff
         }
@@ -130,51 +125,7 @@ class MedicationDataClearer(
             }
         }
         for (record in doomed) {
-            stockAdjustmentDao.detachFromHistory(record.id)
             historyDao.deleteById(record.id)
         }
     }
-
-    private suspend fun foldStock(medication: Medication, cutoff: Long) {
-        val candidates = stockAdjustmentDao.getUnlinkedBefore(medication.id, cutoff)
-        if (candidates.isEmpty()) return
-
-        val anchorTypes = if (isEstimated(medication)) ESTIMATED_ANCHORS else EXACT_ANCHORS
-        val anchor = candidates.lastOrNull { it.adjustmentType in anchorTypes }
-        val (upToAnchor, afterAnchor) = if (anchor == null) {
-            emptyList<StockAdjustment>() to candidates
-        } else {
-            candidates.partition { it.timestamp <= anchor.timestamp }
-        }
-
-        stockAdjustmentDao.deleteUnlinkedBefore(medication.id, cutoff)
-        if (anchor != null) {
-            stockAdjustmentDao.insert(
-                StockAdjustment(
-                    medicationId = medication.id,
-                    quantityChange = upToAnchor.sumOf { it.quantityChange },
-                    timestamp = anchor.timestamp,
-                    adjustmentType = StockAdjustmentType.INITIAL_STOCK.value,
-                    notes = CARRIED_FORWARD_NOTE,
-                ),
-            )
-        }
-        if (afterAnchor.isNotEmpty()) {
-            stockAdjustmentDao.insert(
-                StockAdjustment(
-                    medicationId = medication.id,
-                    quantityChange = afterAnchor.sumOf { it.quantityChange },
-                    timestamp = cutoff - 1,
-                    adjustmentType = StockAdjustmentType.INTAKE.value,
-                    notes = CARRIED_FORWARD_NOTE,
-                ),
-            )
-        }
-        medicationDao.updateCachedStockQuantity(medication.id, stockAdjustmentDao.getCurrentStock(medication.id) ?: 0.0)
-    }
-
-    private fun isEstimated(medication: Medication) = medication.trackingPrecision == TrackingPrecision.ESTIMATED
-
-    private suspend fun latestTimestamp(medicationId: Int, types: List<String>): Long? =
-        types.mapNotNull { stockAdjustmentDao.getLatestByTypeForMedication(medicationId, it)?.timestamp }.maxOrNull()
 }

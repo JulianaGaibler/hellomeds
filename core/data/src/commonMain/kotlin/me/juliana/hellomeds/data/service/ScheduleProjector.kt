@@ -169,6 +169,33 @@ class ScheduleProjector(
             .sortedBy { it.scheduledTime }
     }
 
+    /**
+     * The doses the definitions call for in `(startTime, endTime]`, logged or not. With
+     * [sinceCreation], a schedule counts from when it was added.
+     */
+    fun scheduledDoses(
+        schedules: List<Schedule>,
+        revisions: List<ScheduleRevision>,
+        medications: Map<Int, Medication>,
+        startTime: Long,
+        endTime: Long,
+        sinceCreation: Boolean,
+        deviceZone: TimeZone = TimeZone.currentSystemDefault(),
+    ): List<DoseAt> {
+        if (endTime <= startTime) return emptyList()
+        val (fromDate, toDate) = dateRange(startTime, endTime)
+        return occurrences(schedules, revisions, medications, fromDate, toDate, deviceZone)
+            .filter { occurrence ->
+                val time = occurrence.event.scheduledTime
+                !occurrence.masked &&
+                    time > startTime &&
+                    time <= endTime &&
+                    (!sinceCreation || time >= occurrence.schedule.createdAt)
+            }
+            .map { DoseAt(it.event.scheduledTime, it.event.dose) }
+            .sortedBy { it.time }
+    }
+
     /** A generated dose, with what is needed to decide whether it shows. */
     private class Occurrence(
         val event: ProjectedEvent,

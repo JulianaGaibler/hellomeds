@@ -10,7 +10,6 @@ import kotlinx.coroutines.withContext
 import me.juliana.hellomeds.data.dao.ScheduleDao
 import me.juliana.hellomeds.data.database.entities.Schedule
 import me.juliana.hellomeds.data.interfaces.ScheduleReconciler
-import me.juliana.hellomeds.data.interfaces.StockContainerAnchor
 import me.juliana.hellomeds.data.service.DefinitionChange
 import me.juliana.hellomeds.data.service.DoseKey
 import me.juliana.hellomeds.data.service.DueDose
@@ -26,7 +25,6 @@ import kotlin.time.Clock
 class ScheduleRepository(
     private val scheduleDao: ScheduleDao,
     private val reconciler: ScheduleReconciler,
-    private val stockAnchor: StockContainerAnchor,
     private val editor: ScheduleEditor,
     private val clock: Clock = Clock.System,
 ) {
@@ -40,9 +38,7 @@ class ScheduleRepository(
     fun getByMedicationId(medicationId: Int): Flow<List<Schedule>> = scheduleDao.getByMedicationId(medicationId)
 
     suspend fun insert(schedule: Schedule): Long = withContext(NonCancellable) {
-        val snapshot = stockAnchor.snapshotBeforeRateChange(schedule.medicationId)
         val id = editor.create(schedule)
-        stockAnchor.reanchorAfterRateChange(schedule.medicationId, snapshot)
         reconciler.reconcile()
         id
     }
@@ -79,9 +75,7 @@ class ScheduleRepository(
 
     private suspend fun apply(change: DefinitionChange, choices: Map<DoseKey, DueDoseChoice> = emptyMap()) =
         withContext(NonCancellable) {
-            val snapshot = stockAnchor.snapshotBeforeRateChange(change.medicationId)
             editor.apply(change, choices)
-            stockAnchor.reanchorAfterRateChange(change.medicationId, snapshot)
             reconciler.reconcile()
         }
 }

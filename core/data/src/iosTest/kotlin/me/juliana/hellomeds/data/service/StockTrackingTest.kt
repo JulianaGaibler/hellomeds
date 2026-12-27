@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 HelloMeds Contributors
+
+package me.juliana.hellomeds.data.service
+
+import kotlinx.coroutines.test.runTest
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.plus
+import me.juliana.hellomeds.data.createMedication
+import me.juliana.hellomeds.data.database.entities.Medication
+import me.juliana.hellomeds.data.model.enums.TrackingPrecision
+import me.juliana.hellomeds.data.model.enums.UnloggedDoseAction
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+class StockTrackingTest {
+
+    private val mar1 = LocalDate(2026, 3, 1)
+    private fun day(n: Int) = mar1.plus(n - 1, DateTimeUnit.DAY)
+
+    private suspend fun TrackingHarness.tracked(id: Int): Medication = medications.getByIdSync(id)!!
+
+    private suspend fun TrackingHarness.total(id: Int): Double = reader.level(tracked(id)).total
+
+    private suspend fun TrackingHarness.enable(
+        id: Int,
+        quantity: Double,
+        precision: TrackingPrecision = TrackingPrecision.EXACT,
+        capacity: Double? = null,
+        threshold: Double? = null,
+        openedAt: Long? = null,
+        reminder: Boolean = false,
+    ) = stock.enableStockTracking(
+        tracked(id),
+        precision,
+        quantity,
+        threshold,
+        capacity,
+        null,
+        depletionReminderEnabled = reminder,
+        containerStartedAt = openedAt,
+    )
+
+    @Test
+    fun logUndoAndAutoRecordInAnyOrder_keepStockEqualToTheModel() = runTest {
+        repeat(20) { seed ->
+            val app = TrackingHarness()
+            val random = Random(seed)
+            app.travel(day(1), "00:00")
+            val med = app.medication(createMedication().copy(unloggedDoseAction = UnloggedDoseAction.TAKE))
+            app.daily(med, day(1))
+            app.enable(med, 100.0)
+            var expected = 100.0
+            // What each day's dose currently takes out of stock.
+            val taken = mutableMapOf<LocalDate, Boolean>()
+            var today = 2
+
+            repeat(30) {
+                when (random.nextInt(4)) {
+                    0 -> today += 1
+                    1 -> app.resolver.resolve(confirmed = true)
+                    else -> {
+                        app.travel(day(today), "12:00")
+                        val date = day(random.nextInt(maxOf(1, today - 3), today + 1))
+                        val event = app.day(date).single()
+                        if (random.nextBoolean()) {
+                            app.log.markAsTaken(event, 1.0)
+                        } else {
+                            app.log.deleteHistoryRecord(event)
+                        }
+                    }
+                }
+                app.travel(day(today), "12:00")
+            }
+            app.resolver.resolve(confirmed = true)
+            app.history.getByMedicationIdSync(med).forEach { record ->
+                taken[record.doseDate!!] = record.consumption > 0
+            }
+            expected -= taken.values.count { it }
+            assertEquals(expected, app.total(med), "seed $seed")
+        }
+    }
+
+    @Test
+    fun aCount_includesWhatCameBefore() = runTest {
+        val app = TrackingHarness()
+        app.travel(day(1), "00:00")
+        val med = app.medication(createMedication().copy(unloggedDoseAction = UnloggedDoseAction.TAKE))
+        app.daily(med, day(1))
+        app.enable(med, 30.0)
+        app.travel(day(3), "12:00")
+        app.log.markAsTaken(app.day(day(3)).single(), 1.0)
+        app.stock.recordCorrection(med, 20.0)
+
+        // Days 1 and 2 are recorded now, for times the count already includes.
+        app.resolver.resolve(confirmed = true)
+        assertEquals(20.0, app.total(med))
+        app.log.deleteHistoryRecord(app.day(day(1)).single())
+        assertEquals(20.0, app.total(med))
+        // Unmarking a dose logged before the count gives it back.
+        app.log.deleteHistoryRecord(app.day(day(3)).single())
+        assertEquals(21.0, app.total(med))
+    }
+
+    @Test
+    fun containers_drainByScheduleAndAlertOnce() = runTest {
+        val app = TrackingHarness()
+        app.travel(day(1), "00:00")
+        val med = app.medication()
+        // Opened five days ago, and the schedule is added afterwards.
+        app.enable(
+            med,
+            quantity = 2.0,
+            precision = TrackingPrecision.ESTIMATED,
+            capacity = 10.0,
+            threshold = 1.0,
+            openedAt = app.at(day(1).plus(-5, DateTimeUnit.DAY), "00:00"),
+        )
+        app.daily(med, day(1).plus(-5, DateTimeUnit.DAY))
+        app.alerts.reconcile()
+        assertEquals(15.0, app.reader.level(app.tracked(med)).doses)
+
+        app.travel(day(5), "12:00")
+        app.alerts.reconcile()
+        app.alerts.reconcile()
+        assertEquals(1.0, app.total(med))
+        assertEquals(listOf("low 1"), app.alerted)
+
+        // The estimate already dropped the first container, so finishing it keeps the other.
+        app.stock.recordContainerDepleted(med)
+        assertEquals(1.0, app.total(med))
+        app.stock.recordRefill(med, 2.0)
+        assertEquals(3.0, app.total(med))
+        assertEquals(listOf("low 1", "low gone"), app.alerted)
+    }
+}

@@ -112,13 +112,13 @@ interface MedicationHistoryDao {
      */
     @Query(
         """
-    SELECT COUNT(*) FROM medication_history
+    SELECT COALESCE(SUM(COALESCE(actualDose, scheduledDose)), 0) FROM medication_history
     WHERE medicationId = :medicationId
       AND status IN ('TAKEN', 'AUTO_TAKEN')
       AND COALESCE(takenTime, scheduledTime) >= :sinceTimestamp
   """,
     )
-    suspend fun countTakenSince(medicationId: Int, sinceTimestamp: Long): Int
+    suspend fun unitsTakenSince(medicationId: Int, sinceTimestamp: Long): Double
 
     /**
      * Delete all history records for a medication (used by backup REPLACE import).
@@ -127,8 +127,6 @@ interface MedicationHistoryDao {
     suspend fun deleteByMedicationId(medicationId: Int)
 
     /**
-     * Deletes one medication's history before [cutoffTimestamp]. Stock adjustments cascade on
-     * delete, so detach them first with [StockAdjustmentDao.detachFromHistoryOlderThan].
      */
     @Query(
         """
@@ -147,4 +145,7 @@ interface MedicationHistoryDao {
   """,
     )
     suspend fun deleteOlderThan(cutoffTimestamp: Long): Int
+
+    @Query("SELECT * FROM medication_history WHERE medicationId = :medicationId")
+    suspend fun getByMedicationIdSync(medicationId: Int): List<MedicationHistory>
 }

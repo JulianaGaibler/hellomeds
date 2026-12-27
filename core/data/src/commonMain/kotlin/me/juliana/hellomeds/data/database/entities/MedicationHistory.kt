@@ -3,6 +3,7 @@
 
 package me.juliana.hellomeds.data.database.entities
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -60,6 +61,12 @@ data class MedicationHistory(
      * it identifies the dose. Null for as-needed doses and for extra rows that lost their slot.
      */
     val doseDate: LocalDate? = null,
+    /** Consumption already included in the latest stock count. */
+    @ColumnInfo(defaultValue = "0")
+    val covered: Double = 0.0,
+    /** Recorded by the app for a time the latest count includes, so undoing it changes nothing. */
+    @ColumnInfo(defaultValue = "0")
+    val exempt: Boolean = false,
 ) {
     companion object {
         const val STATUS_TAKEN = "TAKEN"

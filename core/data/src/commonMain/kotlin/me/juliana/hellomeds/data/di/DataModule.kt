@@ -15,8 +15,8 @@ import me.juliana.hellomeds.data.database.migrations.MIGRATION_4_5
 import me.juliana.hellomeds.data.database.migrations.MIGRATION_5_6
 import me.juliana.hellomeds.data.database.migrations.MIGRATION_6_7
 import me.juliana.hellomeds.data.database.migrations.Migration7To8
+import me.juliana.hellomeds.data.database.migrations.Migration8To9
 import me.juliana.hellomeds.data.database.seedDefaultImportanceLabels
-import me.juliana.hellomeds.data.interfaces.StockContainerAnchor
 import me.juliana.hellomeds.data.repository.ImportanceLabelRepository
 import me.juliana.hellomeds.data.repository.MedicationHistoryRepository
 import me.juliana.hellomeds.data.repository.MedicationRepository
@@ -26,6 +26,8 @@ import me.juliana.hellomeds.data.service.MedicationDataClearer
 import me.juliana.hellomeds.data.service.CycleTransitionPlanner
 import me.juliana.hellomeds.data.service.DoseRecorder
 import me.juliana.hellomeds.data.service.ScheduleEditor
+import me.juliana.hellomeds.data.service.StockAlerts
+import me.juliana.hellomeds.data.service.StockReader
 import me.juliana.hellomeds.data.service.ScheduleProjector
 import me.juliana.hellomeds.data.preferences.ReliabilityPreferences
 import me.juliana.hellomeds.data.service.StockPredictionEngine
@@ -61,7 +63,7 @@ val dataModule = module {
         val guard = get<DatabaseSchemaGuard>()
         if (guard.isDowngrade()) throw DatabaseDowngradeException()
         val builder = get<RoomDatabase.Builder<AppDatabase>>()
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, Migration7To8())
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, Migration7To8(), Migration8To9())
         configureEncryptedDriver(builder, get<DatabaseKeyManager>())
             .build()
             .also { db ->
@@ -96,10 +98,6 @@ val dataModule = module {
             timeProvider = get(),
             state = get<ReliabilityPreferences>(),
             reconciler = get(),
-            stockTracking = get(),
-            stockAdjustmentDao = get(),
-            lowStockNotifier = get(),
-            depletionNotifier = get(),
         )
     }
     single {
@@ -108,6 +106,8 @@ val dataModule = module {
             scheduleDao = get(),
             historyDao = get(),
             stockAdjustmentDao = get(),
+            reader = get(),
+            stockTracking = get(),
             transactionRunner = get(),
             resolver = get(),
             reconciler = get(),
@@ -115,13 +115,17 @@ val dataModule = module {
         )
     }
     single { StockPredictionEngine() }
+    single { StockReader(get(), get(), get(), get(), get(), get()) }
+    single { StockAlerts(get(), get(), get(), get(), get()) }
     single { CycleTransitionPlanner(get(), get()) }
     // Reliability surfacing combines missed doses with platform-specific flags.
     single { MissedDoseDetector(get(), get(), get(), get(), get(), get()) }
     single { ReliabilityStateProvider(get(), get()) }
-    single { me.juliana.hellomeds.data.backup.BackupExportService(get(), get(), get(), get(), get(), get()) }
+    single { me.juliana.hellomeds.data.backup.BackupExportService(get(), get(), get(), get(), get(), get(), get()) }
     single {
         me.juliana.hellomeds.data.backup.BackupImportService(
+            get(),
+            get(),
             get(),
             get(),
             get(),
@@ -143,14 +147,15 @@ val dataModule = module {
             get(),
             get(),
             get(),
+            get(),
         )
     }
 
     // Repositories (param counts match constructors)
-    single { DoseRecorder(get(), get()) }
+    single { DoseRecorder(get()) }
     single { ScheduleEditor(get(), get(), get(), get(), get(), get(), get(), get()) }
     single { MedicationRepository(get(), get(), get(), get(), get()) } // 5 params
-    single { ScheduleRepository(get(), get(), get(), get()) }
+    single { ScheduleRepository(get(), get(), get()) }
     single {
         MedicationHistoryRepository(
             get(),
@@ -159,11 +164,8 @@ val dataModule = module {
             get(),
             get(),
             get(),
-            get(),
-            get(),
-            get(),
         )
-    } // 9 params
+    } // 6 params
     single {
         StockTrackingRepository(
             get(),
@@ -175,6 +177,6 @@ val dataModule = module {
             get(),
             get(),
         )
-    } bind StockContainerAnchor::class // 8 params
+    } // 8 params
     single { ImportanceLabelRepository(get(), get(), get()) } // 3 params
 }

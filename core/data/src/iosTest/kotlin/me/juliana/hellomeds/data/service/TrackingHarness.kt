@@ -11,14 +11,13 @@ import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.toInstant
 import me.juliana.hellomeds.data.backup.CountingReconciler
 import me.juliana.hellomeds.data.backup.FakeResolverState
-import me.juliana.hellomeds.data.backup.NoOpDepletionChecker
-import me.juliana.hellomeds.data.backup.NoOpLowStockChecker
 import me.juliana.hellomeds.data.createImportanceLabel
 import me.juliana.hellomeds.data.createMedication
 import me.juliana.hellomeds.data.createSchedule
 import me.juliana.hellomeds.data.database.createTestDatabase
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.database.entities.Schedule
+import me.juliana.hellomeds.data.interfaces.StockAlertPresenter
 import me.juliana.hellomeds.data.model.ProjectedEvent
 import me.juliana.hellomeds.data.repository.MedicationHistoryRepository
 import me.juliana.hellomeds.data.repository.StockTrackingRepository
@@ -40,29 +39,30 @@ class TrackingHarness : TimeProvider, Clock {
     val state = FakeResolverState()
     private val transactions = RoomTransactionRunner(database)
 
-    private val stock = StockTrackingRepository(
-        medicationDao = medications,
-        stockAdjustmentDao = database.stockAdjustmentDao(),
-        transactionRunner = transactions,
-        scheduleDao = schedules,
-        lowStockNotifier = NoOpLowStockChecker(),
-        predictionEngine = StockPredictionEngine(),
-        medicationHistoryDao = history,
-        depletionReminderNotifier = NoOpDepletionChecker(),
-        clock = this,
-    )
     val projector = ScheduleProjector(schedules, history, medications, this)
+    val stockEvents = database.stockAdjustmentDao()
+    val reader = StockReader(medications, stockEvents, history, schedules, projector, this)
+    val alerted = mutableListOf<String>()
+    val alerts = StockAlerts(medications, history, reader, RecordingPresenter(alerted), this)
+    val stock = StockTrackingRepository(
+        medications, stockEvents, transactions, schedules, StockPredictionEngine(this), history, reader, alerts,
+        this,
+    )
     val resolver = UnloggedDoseResolver(
-        projector, schedules, medications, history, transactions, this, state, CountingReconciler(), stock,
-        database.stockAdjustmentDao(), NoOpLowStockChecker(), NoOpDepletionChecker(), { zone },
+        projector, schedules, medications, history, transactions, this, state, CountingReconciler(), { zone },
     )
     val editor = ScheduleEditor(
-        schedules, medications, history, projector, DoseRecorder(history, stock), transactions, resolver, this,
+        schedules, medications, history, projector, DoseRecorder(history), transactions, resolver, this,
         { zone },
     )
     val log = MedicationHistoryRepository(
-        history, medications, schedules, transactions, projector, stock, CountingReconciler(),
-        NoOpLowStockChecker(), NoOpDepletionChecker(), this,
+        history,
+        medications,
+        schedules,
+        transactions,
+        projector,
+        CountingReconciler(),
+        this,
     )
 
     fun at(date: LocalDate, time: String, timeZone: TimeZone = zone): Long =
@@ -112,5 +112,26 @@ class TrackingHarness : TimeProvider, Clock {
     suspend fun shown(date: LocalDate): List<String> = day(date).map { event ->
         val time = Instant.fromEpochMilliseconds(event.scheduledTime).toString().substring(11, 16)
         "$time ${event.dose.toInt()} ${event.historyRecord?.status ?: "PENDING"}"
+    }
+}
+
+/** Keeps what was shown and dismissed, in order. */
+class RecordingPresenter(private val log: MutableList<String>) : StockAlertPresenter {
+    override suspend fun showLowStock(medication: Medication, total: Double): Boolean {
+        log += "low ${total.toInt()}"
+        return true
+    }
+
+    override fun dismissLowStock(medicationId: Int) {
+        log += "low gone"
+    }
+
+    override suspend fun showContainerEmpty(medication: Medication, unitsTaken: Double): Boolean {
+        log += "empty ${unitsTaken.toInt()}"
+        return true
+    }
+
+    override fun dismissContainerEmpty(medicationId: Int) {
+        log += "empty gone"
     }
 }

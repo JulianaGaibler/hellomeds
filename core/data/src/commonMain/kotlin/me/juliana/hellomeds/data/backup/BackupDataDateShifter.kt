@@ -55,6 +55,8 @@ object BackupDataDateShifter {
         unloggedHistory = med.unloggedHistory.map { shiftHistory(it, delta, dayDelta) },
         deletedSchedules = med.deletedSchedules.map { shiftSchedule(it, delta, dayDelta) },
         stockAdjustments = med.stockAdjustments.map { shiftStockAdjustment(it, delta) },
+        stockEvents = med.stockEvents.map { it.copy(timestamp = shiftInstant(it.timestamp, delta)) },
+        lastUserCountAt = shiftInstant(med.lastUserCountAt, delta),
     )
 
     private fun shiftSchedule(schedule: BackupSchedule, delta: Duration, dayDelta: Long): BackupSchedule =

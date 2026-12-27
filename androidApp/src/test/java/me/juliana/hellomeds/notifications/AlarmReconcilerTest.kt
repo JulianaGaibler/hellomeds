@@ -112,6 +112,7 @@ class AlarmReconcilerTest {
             reliabilityPrefs,
             missedDoseProcessor,
             cycleNotifier,
+            io.mockk.mockk(relaxed = true),
         )
     }
 

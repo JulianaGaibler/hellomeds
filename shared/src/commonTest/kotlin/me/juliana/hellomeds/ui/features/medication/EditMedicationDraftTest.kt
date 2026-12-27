@@ -17,11 +17,11 @@ class EditMedicationDraftTest {
         val draft = EditMedicationDraft(opened, today = LocalDate(2025, 6, 15))
         draft.name = "Renamed"
 
-        val latest = opened.copy(currentStockQuantity = 12.0, lowStockAlertSent = true)
+        val latest = opened.copy(lastUserCountAt = 12, lowStockAlertSent = true)
         val saved = draft.applyTo(latest)
 
         assertEquals("Renamed", saved.name)
-        assertEquals(12.0, saved.currentStockQuantity)
+        assertEquals(12, saved.lastUserCountAt)
         assertTrue(saved.lowStockAlertSent)
     }
 }

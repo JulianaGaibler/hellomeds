@@ -995,6 +995,7 @@
     <string name="stock_container_started_default">Today (assume full)</string>
     <string name="stock_depletion_confirm_title">Mark container as depleted?</string>
     <string name="stock_depletion_confirm_message">This will reduce your container count by one. You can undo this by updating your stock.</string>
+    <string name="stock_depletion_one_fewer">Also remove one more container</string>
     <string name="stock_settings_doses_per_container_desc">Helps estimate when your current container will run out</string>
     <string name="stock_settings_depletion_reminder_desc">Reminds you to update your stock when a container is likely used up</string>
     <string name="stock_settings_remove_tracking">Remove stock tracking</string>

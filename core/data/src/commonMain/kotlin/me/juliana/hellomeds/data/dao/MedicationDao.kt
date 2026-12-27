@@ -69,8 +69,11 @@ interface MedicationDao {
     )
     suspend fun reassignArchivedMedications(oldLabelId: Int, newLabelId: Int)
 
-    @Query("UPDATE medications SET currentStockQuantity = :newStock WHERE id = :medicationId")
-    suspend fun updateCachedStockQuantity(medicationId: Int, newStock: Double)
+    @Query("UPDATE medications SET lastUserCountAt = :time WHERE id = :medicationId")
+    suspend fun updateLastUserCountAt(medicationId: Int, time: Long?)
+
+    @Query("UPDATE medications SET lowStockCrossingAt = :time WHERE id = :medicationId")
+    suspend fun updateLowStockCrossingAt(medicationId: Int, time: Long?)
 
     @Query("UPDATE medications SET lowStockAlertSent = :sent WHERE id = :medicationId")
     suspend fun updateLowStockAlertSent(medicationId: Int, sent: Boolean)

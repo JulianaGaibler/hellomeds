@@ -3,8 +3,8 @@
 
 package me.juliana.hellomeds.ui.di
 
-import me.juliana.hellomeds.data.interfaces.DepletionChecker
-import me.juliana.hellomeds.data.interfaces.LowStockChecker
+import me.juliana.hellomeds.data.database.entities.Medication
+import me.juliana.hellomeds.data.interfaces.StockAlertPresenter
 import me.juliana.hellomeds.data.interfaces.ScheduleReconciler
 import me.juliana.hellomeds.ui.util.PlatformNavigator
 import me.juliana.hellomeds.ui.viewmodel.CmpMedicationDisplayFormatter
@@ -32,15 +32,15 @@ val iosPlatformModule: Module = module {
         }
     }
 
-    single<LowStockChecker> {
-        object : LowStockChecker {
-            override suspend fun checkAndNotify(medicationId: Int) {}
-        }
-    }
+    single<StockAlertPresenter> {
+        object : StockAlertPresenter {
+            override suspend fun showLowStock(medication: Medication, total: Double) = false
 
-    single<DepletionChecker> {
-        object : DepletionChecker {
-            override suspend fun checkAndNotify(medicationId: Int) {}
+            override fun dismissLowStock(medicationId: Int) {}
+
+            override suspend fun showContainerEmpty(medication: Medication, unitsTaken: Double) = false
+
+            override fun dismissContainerEmpty(medicationId: Int) {}
         }
     }
 

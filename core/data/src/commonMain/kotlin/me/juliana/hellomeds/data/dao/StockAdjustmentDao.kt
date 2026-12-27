@@ -19,70 +19,16 @@ interface StockAdjustmentDao {
     @Update
     suspend fun update(adjustment: StockAdjustment)
 
-    @Query("SELECT * FROM stock_adjustments WHERE medicationId = :medicationId ORDER BY timestamp DESC")
+    /** In the order they were entered. */
+    @Query("SELECT * FROM stock_adjustments WHERE medicationId = :medicationId ORDER BY id")
     fun getByMedicationId(medicationId: Int): Flow<List<StockAdjustment>>
 
-    @Query("SELECT * FROM stock_adjustments WHERE medicationId = :medicationId ORDER BY timestamp ASC")
-    fun getByMedicationIdAsc(medicationId: Int): Flow<List<StockAdjustment>>
-
-    @Query("SELECT SUM(quantityChange) FROM stock_adjustments WHERE medicationId = :medicationId")
-    suspend fun getCurrentStock(medicationId: Int): Double?
-
-    @Query(
-        """
-    SELECT * FROM stock_adjustments
-    WHERE medicationId = :medicationId
-      AND timestamp >= :startTime
-      AND timestamp < :endTime
-    ORDER BY timestamp ASC
-  """,
-    )
-    fun getInTimeRange(medicationId: Int, startTime: Long, endTime: Long): Flow<List<StockAdjustment>>
-
-    @Query("SELECT * FROM stock_adjustments WHERE historyId = :historyId LIMIT 1")
-    suspend fun getByHistoryId(historyId: Int): StockAdjustment?
-
-    @Query("DELETE FROM stock_adjustments WHERE historyId = :historyId")
-    suspend fun deleteByHistoryId(historyId: Int)
+    @Query("SELECT * FROM stock_adjustments WHERE medicationId = :medicationId ORDER BY id")
+    suspend fun getByMedicationIdSync(medicationId: Int): List<StockAdjustment>
 
     @Query("DELETE FROM stock_adjustments WHERE medicationId = :medicationId")
     suspend fun deleteByMedicationId(medicationId: Int)
 
-    @Query("SELECT * FROM stock_adjustments WHERE id = :id")
-    suspend fun getById(id: Int): StockAdjustment?
-
-    @Query("DELETE FROM stock_adjustments WHERE id = :id")
-    suspend fun deleteById(id: Int)
-
-    @Query(
-        """
-    SELECT * FROM stock_adjustments
-    WHERE medicationId = :medicationId
-      AND adjustmentType = :type
-    ORDER BY timestamp DESC
-    LIMIT 1
-  """,
-    )
-    suspend fun getLatestByTypeForMedication(medicationId: Int, type: String): StockAdjustment?
-
-    /** Unlinks a history row's adjustment, so deleting the row keeps the stock entry. */
-    @Query("UPDATE stock_adjustments SET historyId = NULL WHERE historyId = :historyId")
-    suspend fun detachFromHistory(historyId: Int)
-
-    @Query(
-        """
-    SELECT * FROM stock_adjustments
-    WHERE medicationId = :medicationId AND timestamp < :cutoffTimestamp AND historyId IS NULL
-    ORDER BY timestamp ASC
-  """,
-    )
-    suspend fun getUnlinkedBefore(medicationId: Int, cutoffTimestamp: Long): List<StockAdjustment>
-
-    @Query(
-        """
-    DELETE FROM stock_adjustments
-    WHERE medicationId = :medicationId AND timestamp < :cutoffTimestamp AND historyId IS NULL
-  """,
-    )
-    suspend fun deleteUnlinkedBefore(medicationId: Int, cutoffTimestamp: Long)
+    @Query("DELETE FROM stock_adjustments WHERE medicationId = :medicationId AND timestamp < :cutoffTimestamp")
+    suspend fun deleteBefore(medicationId: Int, cutoffTimestamp: Long)
 }

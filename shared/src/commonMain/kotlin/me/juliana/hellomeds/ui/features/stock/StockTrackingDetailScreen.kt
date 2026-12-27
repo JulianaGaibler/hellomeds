@@ -3,6 +3,8 @@
 
 package me.juliana.hellomeds.ui.features.stock
 
+import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,6 +65,7 @@ import me.juliana.hellomeds.shared.stock_container_generic
 import me.juliana.hellomeds.shared.stock_containers_generic
 import me.juliana.hellomeds.shared.stock_depletion_confirm_message
 import me.juliana.hellomeds.shared.stock_depletion_confirm_title
+import me.juliana.hellomeds.shared.stock_depletion_one_fewer
 import me.juliana.hellomeds.shared.stock_detail_add_button
 import me.juliana.hellomeds.shared.stock_detail_description
 import me.juliana.hellomeds.shared.stock_detail_no_changes
@@ -148,7 +151,9 @@ fun StockTrackingDetailScreen(
     stockLine: StockLine? = null,
     onTopUp: () -> Unit = {},
     onUpdateStock: () -> Unit = {},
-    onContainerDepleted: () -> Unit = {},
+    /** True when the estimate already dropped the open container, so finishing it keeps the count. */
+    containerAlreadyDropped: Boolean = false,
+    onContainerDepleted: (removeOne: Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val isEstimated = medication.trackingPrecision == TrackingPrecision.ESTIMATED
@@ -235,7 +240,7 @@ fun StockTrackingDetailScreen(
             ) {
                 // Fill-level of the current container.
                 val previewStock = stockStatus.currentContainerRemaining
-                    ?: currentStock ?: medication.currentStockQuantity ?: 0.0
+                    ?: currentStock ?: 0.0
                 StockPreviewSelector(
                     medication = medication,
                     currentStock = previewStock,
@@ -371,14 +376,31 @@ fun StockTrackingDetailScreen(
     }
 
     if (showDepletionDialog) {
+        var removeOne by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showDepletionDialog = false },
             title = { Text(stringResource(Res.string.stock_depletion_confirm_title)) },
-            text = { Text(stringResource(Res.string.stock_depletion_confirm_message)) },
+            text = {
+                Column {
+                    Text(stringResource(Res.string.stock_depletion_confirm_message))
+                    if (containerAlreadyDropped) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.toggleable(value = removeOne, onValueChange = { removeOne = it }),
+                        ) {
+                            Checkbox(checked = removeOne, onCheckedChange = null)
+                            Text(
+                                text = stringResource(Res.string.stock_depletion_one_fewer),
+                                modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 8.dp),
+                            )
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showDepletionDialog = false
-                    onContainerDepleted()
+                    onContainerDepleted(removeOne)
                 }) {
                     Text(stringResource(Res.string.stock_action_container_depleted))
                 }

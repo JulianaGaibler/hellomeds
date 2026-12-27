@@ -7,6 +7,7 @@ import androidx.room.InvalidationTracker
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.datetime.LocalDate
+import kotlin.time.Clock
 import me.juliana.hellomeds.data.dao.ImportanceLabelDao
 import me.juliana.hellomeds.data.dao.MedicationDao
 import me.juliana.hellomeds.data.dao.MedicationHistoryDao
@@ -21,8 +22,14 @@ import me.juliana.hellomeds.data.database.entities.NotificationSessionEntity
 import me.juliana.hellomeds.data.database.entities.Schedule
 import me.juliana.hellomeds.data.database.entities.ScheduleRevision
 import me.juliana.hellomeds.data.database.entities.StockAdjustment
-import me.juliana.hellomeds.data.interfaces.DepletionChecker
-import me.juliana.hellomeds.data.interfaces.LowStockChecker
+import me.juliana.hellomeds.data.interfaces.StockAlertPresenter
+import me.juliana.hellomeds.data.repository.StockTrackingRepository
+import me.juliana.hellomeds.data.service.ScheduleProjector
+import me.juliana.hellomeds.data.service.StockAlerts
+import me.juliana.hellomeds.data.service.StockPredictionEngine
+import me.juliana.hellomeds.data.service.StockReader
+import me.juliana.hellomeds.data.util.TimeProvider
+import me.juliana.hellomeds.data.util.TransactionRunner
 import me.juliana.hellomeds.data.interfaces.ScheduleReconciler
 
 // ================================================================
@@ -146,9 +153,14 @@ class FakeMedicationDao : MedicationDao {
         }
     }
 
-    override suspend fun updateCachedStockQuantity(medicationId: Int, newStock: Double) {
+    override suspend fun updateLastUserCountAt(medicationId: Int, time: Long?) {
         val idx = medications.indexOfFirst { it.id == medicationId }
-        if (idx >= 0) medications[idx] = medications[idx].copy(currentStockQuantity = newStock)
+        if (idx >= 0) medications[idx] = medications[idx].copy(lastUserCountAt = time)
+    }
+
+    override suspend fun updateLowStockCrossingAt(medicationId: Int, time: Long?) {
+        val idx = medications.indexOfFirst { it.id == medicationId }
+        if (idx >= 0) medications[idx] = medications[idx].copy(lowStockCrossingAt = time)
     }
 
     override suspend fun updateLowStockAlertSent(medicationId: Int, sent: Boolean) {
@@ -246,9 +258,6 @@ class FakeHistoryDao : MedicationHistoryDao {
     val history = mutableListOf<MedicationHistory>()
     private var nextId = 1
 
-    /** When set, deleting history deletes linked adjustments like the real foreign key does. */
-    var cascadeTo: FakeStockAdjustmentDao? = null
-
     internal fun isOlderThan(entry: MedicationHistory, cutoffTimestamp: Long) =
         (entry.scheduledTime ?: entry.takenTime ?: entry.createdAt) < cutoffTimestamp
 
@@ -333,16 +342,16 @@ class FakeHistoryDao : MedicationHistoryDao {
         history.removeAll { it.medicationId == medicationId }
     }
 
-    override suspend fun countTakenSince(medicationId: Int, sinceTimestamp: Long) = history.count {
+    override suspend fun unitsTakenSince(medicationId: Int, sinceTimestamp: Long) = history.filter {
         it.medicationId == medicationId && it.status in setOf("TAKEN", "AUTO_TAKEN") &&
             (it.takenTime ?: it.scheduledTime ?: 0) >= sinceTimestamp
-    }
+    }.sumOf { it.actualDose ?: it.scheduledDose }
+
+    override suspend fun getByMedicationIdSync(medicationId: Int) = history.filter { it.medicationId == medicationId }
 
     override suspend fun deleteForMedicationOlderThan(medicationId: Int, cutoffTimestamp: Long): Int {
         val deleted = history.filter { it.medicationId == medicationId && isOlderThan(it, cutoffTimestamp) }
         history.removeAll(deleted)
-        val deletedIds = deleted.map { it.id }.toSet()
-        cascadeTo?.adjustments?.removeAll { it.historyId in deletedIds }
         return deleted.size
     }
 
@@ -353,15 +362,10 @@ class FakeHistoryDao : MedicationHistoryDao {
     }
 }
 
-class FakeStockAdjustmentDao(private val historyDao: FakeHistoryDao? = null) : StockAdjustmentDao {
+class FakeStockAdjustmentDao : StockAdjustmentDao {
     val adjustments = mutableListOf<StockAdjustment>()
     var failOnInsert = false
     private var nextId = 1
-
-    override suspend fun detachFromHistory(historyId: Int) {
-        adjustments.indices.filter { adjustments[it].historyId == historyId }
-            .forEach { adjustments[it] = adjustments[it].copy(historyId = null) }
-    }
 
     override suspend fun insert(adjustment: StockAdjustment): Long {
         check(!failOnInsert) { "insert failed" }
@@ -375,53 +379,17 @@ class FakeStockAdjustmentDao(private val historyDao: FakeHistoryDao? = null) : S
         if (idx >= 0) adjustments[idx] = adjustment
     }
 
-    override fun getByMedicationId(medicationId: Int) = flow {
-        emit(adjustments.filter { it.medicationId == medicationId }.sortedByDescending { it.timestamp })
-    }
+    override fun getByMedicationId(medicationId: Int) = flow { emit(getByMedicationIdSync(medicationId)) }
 
-    override fun getByMedicationIdAsc(medicationId: Int) = flow {
-        emit(adjustments.filter { it.medicationId == medicationId }.sortedBy { it.timestamp })
-    }
-
-    override suspend fun getCurrentStock(medicationId: Int) =
-        adjustments.filter { it.medicationId == medicationId }.sumOf { it.quantityChange }
-
-    override fun getInTimeRange(medicationId: Int, startTime: Long, endTime: Long) = flow {
-        emit(
-            adjustments.filter {
-                it.medicationId == medicationId && it.timestamp in startTime until endTime
-            },
-        )
-    }
-
-    override suspend fun getByHistoryId(historyId: Int) = adjustments.find { it.historyId == historyId }
-
-    override suspend fun deleteByHistoryId(historyId: Int) {
-        adjustments.removeAll { it.historyId == historyId }
-    }
+    override suspend fun getByMedicationIdSync(medicationId: Int) =
+        adjustments.filter { it.medicationId == medicationId }.sortedBy { it.id }
 
     override suspend fun deleteByMedicationId(medicationId: Int) {
         adjustments.removeAll { it.medicationId == medicationId }
     }
 
-    override suspend fun getById(id: Int) = adjustments.find { it.id == id }
-    override suspend fun deleteById(id: Int) {
-        adjustments.removeAll { it.id == id }
-    }
-
-    override suspend fun getLatestByTypeForMedication(medicationId: Int, type: String) =
-        adjustments.filter { it.medicationId == medicationId && it.adjustmentType == type }
-            .maxByOrNull { it.timestamp }
-
-    private fun unlinkedBefore(medicationId: Int, cutoffTimestamp: Long) = adjustments.filter {
-        it.medicationId == medicationId && it.timestamp < cutoffTimestamp && it.historyId == null
-    }
-
-    override suspend fun getUnlinkedBefore(medicationId: Int, cutoffTimestamp: Long) =
-        unlinkedBefore(medicationId, cutoffTimestamp).sortedBy { it.timestamp }
-
-    override suspend fun deleteUnlinkedBefore(medicationId: Int, cutoffTimestamp: Long) {
-        adjustments.removeAll(unlinkedBefore(medicationId, cutoffTimestamp))
+    override suspend fun deleteBefore(medicationId: Int, cutoffTimestamp: Long) {
+        adjustments.removeAll { it.medicationId == medicationId && it.timestamp < cutoffTimestamp }
     }
 }
 
@@ -432,12 +400,48 @@ class NoOpReconciler : ScheduleReconciler {
     }
 }
 
-class NoOpLowStockChecker : LowStockChecker {
-    override suspend fun checkAndNotify(medicationId: Int) {}
+class NoOpStockAlertPresenter : StockAlertPresenter {
+    override suspend fun showLowStock(medication: Medication, total: Double) = true
+
+    override fun dismissLowStock(medicationId: Int) {}
+
+    override suspend fun showContainerEmpty(medication: Medication, unitsTaken: Double) = true
+
+    override fun dismissContainerEmpty(medicationId: Int) {}
 }
 
-class NoOpDepletionChecker : DepletionChecker {
-    override suspend fun checkAndNotify(medicationId: Int) {}
+/** The stock services over the fake DAOs. */
+class FakeStock(
+    medicationDao: FakeMedicationDao,
+    stockDao: FakeStockAdjustmentDao,
+    historyDao: FakeHistoryDao,
+    scheduleDao: ScheduleDao,
+    transactionRunner: TransactionRunner,
+    clock: Clock = Clock.System,
+) {
+    private val time = object : TimeProvider {
+        override fun now() = clock.now()
+    }
+    val reader = StockReader(
+        medicationDao,
+        stockDao,
+        historyDao,
+        scheduleDao,
+        ScheduleProjector(scheduleDao, historyDao, medicationDao, time),
+        time,
+    )
+    val alerts = StockAlerts(medicationDao, historyDao, reader, NoOpStockAlertPresenter(), time)
+    val repository = StockTrackingRepository(
+        medicationDao,
+        stockDao,
+        transactionRunner,
+        scheduleDao,
+        StockPredictionEngine(clock),
+        historyDao,
+        reader,
+        alerts,
+        clock,
+    )
 }
 
 class FakeNotificationSessionDao : NotificationSessionDao() {

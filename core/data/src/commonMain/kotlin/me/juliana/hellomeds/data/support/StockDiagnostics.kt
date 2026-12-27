@@ -5,22 +5,22 @@ package me.juliana.hellomeds.data.support
 
 import kotlinx.coroutines.flow.first
 import me.juliana.hellomeds.data.dao.MedicationDao
+import me.juliana.hellomeds.data.service.StockReader
 
-suspend fun getStockDiagnostic(medicationDao: MedicationDao): StockDiagnostic {
+suspend fun getStockDiagnostic(medicationDao: MedicationDao, reader: StockReader): StockDiagnostic {
     val tracked = medicationDao.getStockTracked().first()
-    val lowStock = tracked.filter { med ->
-        val qty = med.currentStockQuantity ?: return@filter false
-        val threshold = med.lowStockThreshold ?: return@filter false
-        qty <= threshold
+    val levels = tracked.map { it to reader.level(it).total }
+    val lowStock = levels.filter { (medication, total) ->
+        medication.lowStockThreshold?.let { total <= it } == true
     }
     return StockDiagnostic(
         trackedMedicationCount = tracked.size,
-        lowStockMedications = lowStock.map { med ->
+        lowStockMedications = lowStock.map { (medication, total) ->
             StockMedicationDiagnostic(
-                medicationId = med.id,
-                currentQuantity = med.currentStockQuantity,
-                lowStockThreshold = med.lowStockThreshold,
-                trackingPrecision = med.trackingPrecision?.name ?: "UNKNOWN",
+                medicationId = medication.id,
+                currentQuantity = total,
+                lowStockThreshold = medication.lowStockThreshold,
+                trackingPrecision = medication.trackingPrecision?.name ?: "UNKNOWN",
             )
         },
     )

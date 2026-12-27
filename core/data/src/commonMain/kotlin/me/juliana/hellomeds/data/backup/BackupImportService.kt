@@ -18,7 +18,7 @@ import me.juliana.hellomeds.data.backup.model.BackupImportanceLabel
 import me.juliana.hellomeds.data.backup.model.BackupMedication
 import me.juliana.hellomeds.data.backup.model.BackupSchedule
 import me.juliana.hellomeds.data.backup.model.BackupScheduleRevision
-import me.juliana.hellomeds.data.backup.model.BackupStockAdjustment
+import me.juliana.hellomeds.data.backup.model.BackupStockEvent
 import me.juliana.hellomeds.data.backup.model.ImportAnalysis
 import me.juliana.hellomeds.data.backup.model.ImportDecision
 import me.juliana.hellomeds.data.backup.model.ImportResult
@@ -37,6 +37,11 @@ import me.juliana.hellomeds.data.database.entities.MedicationHistory
 import me.juliana.hellomeds.data.database.entities.Schedule
 import me.juliana.hellomeds.data.database.entities.ScheduleRevision
 import me.juliana.hellomeds.data.database.entities.StockAdjustment
+import me.juliana.hellomeds.data.repository.StockTrackingRepository
+import me.juliana.hellomeds.data.service.LegacyStock
+import me.juliana.hellomeds.data.service.StockLevel
+import me.juliana.hellomeds.data.service.StockReader
+import me.juliana.hellomeds.data.service.consumption
 import me.juliana.hellomeds.data.interfaces.ScheduleReconciler
 import me.juliana.hellomeds.data.service.ScheduleTimeZoneResolver
 import me.juliana.hellomeds.data.service.deriveDoseDate
@@ -62,6 +67,8 @@ class BackupImportService(
     private val historyDao: MedicationHistoryDao,
     private val stockAdjustmentDao: StockAdjustmentDao,
     private val reconciler: ScheduleReconciler,
+    private val stockReader: StockReader,
+    private val stockTracking: StockTrackingRepository,
 ) {
 
     fun parseBackup(jsonString: String): Result<BackupData> {
@@ -237,6 +244,8 @@ class BackupImportService(
                 ?: 1
 
             val medication = backupMed.toEntity(labelId)
+            // The level to keep when the backup brings no stock of its own.
+            var localLevel: StockLevel? = null
 
             val medicationId: Int
             // Replaced schedules that keep their rows, so the local history stays linked to them.
@@ -248,6 +257,9 @@ class BackupImportService(
                 }
                 if (duplicate != null) {
                     // Update existing, preserving its ID
+                    if (backupMed.stock == null && duplicate.stockTrackingEnabled) {
+                        localLevel = stockReader.level(duplicate)
+                    }
                     val replacement = if (backupMed.stock == null) {
                         medication.withStockSettingsOf(duplicate)
                     } else {
@@ -267,14 +279,9 @@ class BackupImportService(
                         }
                     }
                     if (backupMed.history.isNotEmpty()) {
-                        // Deleting history cascades to the stock rows linked to it.
-                        if (backupMed.stockAdjustments.isEmpty()) {
-                            historyDao.getByMedicationId(duplicate.id).first()
-                                .forEach { stockAdjustmentDao.detachFromHistory(it.id) }
-                        }
                         historyDao.deleteByMedicationId(duplicate.id)
                     }
-                    if (backupMed.stockAdjustments.isNotEmpty()) {
+                    if (backupMed.stock != null) {
                         stockAdjustmentDao.deleteByMedicationId(duplicate.id)
                     }
                     medicationsReplaced++
@@ -333,63 +340,35 @@ class BackupImportService(
                 }
             }
 
-            // Import history, linking to schedules via the ID map and building history ID map
-            val oldToNewHistoryId = mutableMapOf<Int, Int>()
+            // Import history, linking to schedules via the ID map
+            val oldBackup = backup.version < BackupExportService.CURRENT_VERSION
+            // Earlier versions linked each stock deduction to its dose.
+            val deducted = backupMed.stockAdjustments.mapNotNullTo(mutableSetOf()) { it.historyLocalId }
             for (backupHistoryEntry in backupMed.history + backupMed.unloggedHistory) {
                 val mappedScheduleId = backupHistoryEntry.scheduleId?.let { oldToNewScheduleId[it] }
                 val schedule = backupHistoryEntry.scheduleId?.let { importedSchedules[it] }
-                val entity = backupHistoryEntry.toEntity(medicationId, mappedScheduleId).let { entry ->
-                    val time = entry.scheduledTime
-                    if (entry.doseDate != null || mappedScheduleId == null || time == null) {
-                        entry
-                    } else {
-                        entry.copy(doseDate = deriveDoseDate(time, schedule?.timeOfDay, schedule?.originTimeZone))
-                    }
-                }
-                val inserted = historyDao.insert(entity).toInt()
-                val newId = if (inserted != -1) {
-                    historyImported++
-                    inserted
-                } else {
-                    // The unique index rejected a duplicate dose, so linked stock rows attach to the existing one.
-                    val scheduleId = entity.scheduleId ?: continue
-                    val doseDate = entity.doseDate ?: continue
-                    historyDao.findByDose(scheduleId, doseDate)?.id ?: continue
-                }
-                backupHistoryEntry.localId?.let { oldToNewHistoryId[it] = newId }
-            }
-
-            // Import stock adjustments, remapping historyId via the history ID map
-            for (backupAdjustment in backupMed.stockAdjustments) {
-                val remappedHistoryId = backupAdjustment.historyLocalId?.let { oldToNewHistoryId[it] }
-                stockAdjustmentDao.insert(backupAdjustment.toEntity(medicationId, remappedHistoryId))
-                stockAdjustmentsImported++
-            }
-
-            // Stock is the ledger sum. A backup without a ledger carries only the level, which
-            // opens an empty ledger or corrects a kept one.
-            val importedLevel = medication.currentStockQuantity
-            if (backupMed.stockAdjustments.isNotEmpty()) {
-                val actualStock = stockAdjustmentDao.getCurrentStock(medicationId) ?: 0.0
-                medicationDao.updateCachedStockQuantity(medicationId, actualStock)
-            } else if (backupMed.stock != null && medication.stockTrackingEnabled && importedLevel != null) {
-                val hasLedger = stockAdjustmentDao.getByMedicationId(medicationId).first().isNotEmpty()
-                val change = importedLevel - (stockAdjustmentDao.getCurrentStock(medicationId) ?: 0.0)
-                if (!hasLedger || change != 0.0) {
-                    stockAdjustmentDao.insert(
-                        StockAdjustment(
-                            medicationId = medicationId,
-                            quantityChange = change,
-                            adjustmentType = if (hasLedger) {
-                                StockAdjustmentType.MANUAL_CORRECTION.value
-                            } else {
-                                StockAdjustmentType.INITIAL_STOCK.value
-                            },
-                            notes = "Imported stock level",
-                        ),
+                var entity = backupHistoryEntry.toEntity(medicationId, mappedScheduleId)
+                val time = entity.scheduledTime
+                if (entity.doseDate == null && mappedScheduleId != null && time != null) {
+                    entity = entity.copy(
+                        doseDate = deriveDoseDate(time, schedule?.timeOfDay, schedule?.originTimeZone),
                     )
                 }
-                medicationDao.updateCachedStockQuantity(medicationId, importedLevel)
+                if (oldBackup && entity.consumption > 0 && backupHistoryEntry.localId !in deducted) {
+                    entity = entity.copy(exempt = true)
+                }
+                // The unique index rejects a second record for one dose.
+                if (historyDao.insert(entity) != -1L) historyImported++
+            }
+
+            if (backupMed.stock != null && medication.stockTrackingEnabled) {
+                stockAdjustmentsImported += importStock(backup, backupMed, medication.copy(id = medicationId))
+            } else {
+                val level = localLevel
+                if (level != null) {
+                    val local = medicationDao.getByIdSync(medicationId) ?: medication
+                    stockTracking.syntheticCount(local, level.doses ?: level.total, level.expected)
+                }
             }
         }
 
@@ -412,7 +391,75 @@ class BackupImportService(
             stockAdjustmentsImported = stockAdjustmentsImported,
         )
     }
+
+    /**
+     * Replaces the stock with the backup's and counts the level the backup had. Returns how many
+     * events it brought.
+     */
+    private suspend fun importStock(backup: BackupData, backupMed: BackupMedication, medication: Medication): Int {
+        val stock = backupMed.stock ?: return 0
+        val estimated = medication.trackingPrecision == TrackingPrecision.ESTIMATED
+        val capacity = medication.packagingQuantity?.takeIf { it > 0 }
+        val scale = if (estimated) capacity ?: 1.0 else 1.0
+        val rows = backupMed.stockAdjustments.map {
+            LegacyStock.Row(it.quantityChange, parseIsoToMillis(it.timestamp) ?: now(), it.adjustmentType, it.notes)
+        }
+        val events = backupMed.stockEvents.map { it.toEntity(medication.id) }
+            .ifEmpty { LegacyStock.events(medication.id, rows, scale) }
+        events.forEach { stockAdjustmentDao.insert(it) }
+
+        val total = stock.currentStockQuantity ?: rows.sumOf { it.change }
+        val level = stock.levelInDoses
+            ?: if (estimated && capacity != null) oldContainerDoses(backup, backupMed, total, capacity, rows) else total
+        stockTracking.syntheticCount(medication, level, stock.statedContainers ?: total.takeIf { estimated })
+
+        val typed = if (backupMed.history.isEmpty()) {
+            // Doses on this device that are still unlogged are already in the number.
+            now()
+        } else {
+            parseIsoToMillis(backupMed.lastUserCountAt)
+                ?: rows.filter { it.type in USER_COUNTS }.maxOfOrNull { it.time }
+        }
+        medicationDao.updateLastUserCountAt(medication.id, typed)
+        return events.size
+    }
+
+    /** What an earlier version showed when it wrote the backup. */
+    private fun oldContainerDoses(
+        backup: BackupData,
+        backupMed: BackupMedication,
+        containers: Double,
+        capacity: Double,
+        rows: List<LegacyStock.Row>,
+    ): Double {
+        val started = parseIsoToMillis(backupMed.stock?.containerStartedAt)
+            ?: rows.filter { it.type != StockAdjustmentType.MANUAL_CORRECTION.value }.maxOfOrNull { it.time }
+        val dailyDoses = backupMed.schedules.filterNot { it.isArchived }.sumOf { schedule ->
+            val perDay = if (parseFrequencyType(schedule.frequencyType) == FrequencyType.DAYS_OF_WEEK) {
+                (schedule.daysOfWeek?.split(",")?.size ?: 0) / 7.0
+            } else {
+                1.0 / schedule.frequencyValue.coerceAtLeast(1)
+            }
+            schedule.dose * perDay
+        }
+        val exported = parseIsoToMillis(backup.exportedAt)?.coerceAtMost(now()) ?: now()
+        return LegacyStock.containerDoses(containers, capacity, started, dailyDoses, exported)
+    }
 }
+
+private val USER_COUNTS = setOf(
+    StockAdjustmentType.INITIAL_STOCK.value,
+    StockAdjustmentType.MANUAL_CORRECTION.value,
+)
+
+private fun BackupStockEvent.toEntity(medicationId: Int) = StockAdjustment(
+    medicationId = medicationId,
+    quantity = quantity,
+    timestamp = parseIsoToMillis(timestamp) ?: now(),
+    adjustmentType = type,
+    notes = notes,
+    statedContainers = statedContainers,
+)
 
 private const val IMPORTED_SUFFIX = " (imported)"
 
@@ -458,7 +505,6 @@ private fun BackupMedication.toEntity(importanceLabelId: Int) = Medication(
     displayOrder = displayOrder,
     stockTrackingEnabled = stock?.trackingEnabled ?: false,
     trackingPrecision = stock?.trackingPrecision?.let { parseTrackingPrecision(it) },
-    currentStockQuantity = stock?.currentStockQuantity,
     lowStockThreshold = stock?.lowStockThreshold,
     lowStockAlertSent = false,
     packagingQuantity = stock?.packagingQuantity,
@@ -494,7 +540,6 @@ private fun BackupSchedule.hasValidTimeOfDay() = runCatching { LocalTime.parse(t
 private fun Medication.withStockSettingsOf(other: Medication) = copy(
     stockTrackingEnabled = other.stockTrackingEnabled,
     trackingPrecision = other.trackingPrecision,
-    currentStockQuantity = other.currentStockQuantity,
     lowStockThreshold = other.lowStockThreshold,
     lowStockAlertSent = other.lowStockAlertSent,
     packagingQuantity = other.packagingQuantity,
@@ -502,6 +547,7 @@ private fun Medication.withStockSettingsOf(other: Medication) = copy(
     depletionReminderEnabled = other.depletionReminderEnabled,
     depletionAlertSent = other.depletionAlertSent,
     containerStartedAt = other.containerStartedAt,
+    lastUserCountAt = other.lastUserCountAt,
 )
 
 private fun now(): Long = kotlin.time.Clock.System.now().toEpochMilliseconds()
@@ -566,6 +612,8 @@ private fun BackupHistory.toEntity(medicationId: Int, scheduleId: Int? = null) =
     actualDose = actualDose,
     status = if (status in KNOWN_STATUSES) status else MedicationHistory.STATUS_TAKEN,
     notes = notes,
+    covered = covered,
+    exempt = exempt,
     createdAt = parseIsoToMillis(createdAt) ?: now(),
     doseDate = doseDate?.let { parseLocalDate(it) },
 )
@@ -579,15 +627,6 @@ private val KNOWN_STATUSES = setOf(
 )
 
 private fun parseLocalDateTime(value: String): LocalDateTime? = runCatching { LocalDateTime.parse(value) }.getOrNull()
-
-private fun BackupStockAdjustment.toEntity(medicationId: Int, remappedHistoryId: Int? = null) = StockAdjustment(
-    medicationId = medicationId,
-    historyId = remappedHistoryId,
-    quantityChange = quantityChange,
-    timestamp = parseIsoToMillis(timestamp) ?: kotlin.time.Clock.System.now().toEpochMilliseconds(),
-    adjustmentType = adjustmentType,
-    notes = notes,
-)
 
 internal fun parseMedicationType(value: String): MedicationType? = try {
     MedicationType.valueOf(value)

@@ -11,6 +11,7 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
+import me.juliana.hellomeds.data.service.StockReader
 import me.juliana.hellomeds.data.crypto.DatabaseKeyManager
 import me.juliana.hellomeds.data.dao.ImportanceLabelDao
 import me.juliana.hellomeds.data.dao.MedicationDao
@@ -36,6 +37,7 @@ class BugReportService(
     private val cameraPrefs: CameraPreferences,
     private val keyManager: DatabaseKeyManager,
     private val projector: ScheduleProjector,
+    private val stockReader: StockReader,
 ) {
     suspend fun generateReport(
         diagnosticsProvider: PlatformDiagnosticsProvider,
@@ -222,7 +224,7 @@ class BugReportService(
 
             // STOCK TRACKING
             runCatching {
-                val stock = getStockDiagnostic(medicationDao)
+                val stock = getStockDiagnostic(medicationDao, stockReader)
                 if (stock.trackedMedicationCount > 0) {
                     sb.appendLine()
                     sb.appendLine("STOCK TRACKING")

@@ -6,7 +6,7 @@ package me.juliana.hellomeds.ui.viewmodel
 import kotlinx.coroutines.runBlocking
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.model.enums.TrackingPrecision
-import me.juliana.hellomeds.data.util.StockThresholdCalculator
+import me.juliana.hellomeds.data.service.StockSeverity
 import me.juliana.hellomeds.shared.Res
 import me.juliana.hellomeds.shared.stock_containers_generic
 import me.juliana.hellomeds.shared.stock_quantity_with_remainder
@@ -63,6 +63,6 @@ class CmpStockDisplayFormatter : StockDisplayFormatter {
     }
 
     override fun getStockSeverity(medication: Medication, currentStock: Double): String {
-        return StockThresholdCalculator.getStockSeverity(medication, currentStock)
+        return StockSeverity.of(medication, currentStock)
     }
 }

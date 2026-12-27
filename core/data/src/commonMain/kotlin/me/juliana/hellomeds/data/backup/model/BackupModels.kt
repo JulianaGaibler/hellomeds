@@ -56,6 +56,8 @@ data class BackupMedication(
     val stockAdjustments: List<BackupStockAdjustment> = emptyList(),
     // Fields released apps must not read, because they would take them for something else.
     val unloggedHistory: List<BackupHistory> = emptyList(),
+    val stockEvents: List<BackupStockEvent> = emptyList(),
+    val lastUserCountAt: String? = null,
     val deletedSchedules: List<BackupSchedule> = emptyList(),
 )
 
@@ -128,6 +130,8 @@ data class BackupHistory(
     val createdAt: String? = null,
     val localId: Int? = null,
     val doseDate: String? = null,
+    val covered: Double = 0.0,
+    val exempt: Boolean = false,
 )
 
 @Serializable
@@ -140,6 +144,19 @@ data class BackupStockSettings(
     val medicationContainer: String? = null,
     val depletionReminderEnabled: Boolean = false,
     val containerStartedAt: String? = null,
+    // Doses left, where [currentStockQuantity] counts containers.
+    val levelInDoses: Double? = null,
+    val statedContainers: Double? = null,
+)
+
+/** A count (the level at that time) or a refill (added to it). */
+@Serializable
+data class BackupStockEvent(
+    val quantity: Double,
+    val timestamp: String? = null,
+    val type: String = "MANUAL_CORRECTION",
+    val notes: String? = null,
+    val statedContainers: Double? = null,
 )
 
 @Serializable

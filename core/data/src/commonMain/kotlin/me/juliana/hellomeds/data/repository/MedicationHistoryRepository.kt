@@ -14,13 +14,12 @@ import me.juliana.hellomeds.data.dao.MedicationDao
 import me.juliana.hellomeds.data.dao.MedicationHistoryDao
 import me.juliana.hellomeds.data.dao.ScheduleDao
 import me.juliana.hellomeds.data.database.entities.MedicationHistory
-import me.juliana.hellomeds.data.interfaces.DepletionChecker
-import me.juliana.hellomeds.data.interfaces.LowStockChecker
 import me.juliana.hellomeds.data.interfaces.ScheduleReconciler
 import me.juliana.hellomeds.data.model.ProjectedEvent
 import me.juliana.hellomeds.data.model.ProjectedEventWithMedication
 import me.juliana.hellomeds.data.model.TrackingDayEvents
 import me.juliana.hellomeds.data.service.DoseRecorder
+import me.juliana.hellomeds.data.service.answered
 import me.juliana.hellomeds.data.service.ScheduleProjector
 import me.juliana.hellomeds.data.util.AppLogger
 import me.juliana.hellomeds.data.util.TransactionRunner
@@ -39,14 +38,11 @@ class MedicationHistoryRepository(
     private val scheduleDao: ScheduleDao,
     private val transactionRunner: TransactionRunner,
     private val projector: ScheduleProjector,
-    private val stockTrackingRepository: StockTrackingRepository,
     private val reconciler: ScheduleReconciler,
-    private val lowStockNotifier: LowStockChecker,
-    private val depletionReminderNotifier: DepletionChecker,
     private val clock: Clock = Clock.System,
 ) {
 
-    private val recorder = DoseRecorder(historyDao, stockTrackingRepository)
+    private val recorder = DoseRecorder(historyDao)
 
     /**
      * Mark a projected event as taken. A dose the app already recorded as taken keeps its time and
@@ -66,14 +62,14 @@ class MedicationHistoryRepository(
                 takenTime = automatic?.takenTime ?: takenTime ?: clock.now().toEpochMilliseconds(),
                 actualDose = automatic?.actualDose ?: actualDose,
             )
-        }.also { afterWrite(event.medicationId) }
+        }.also { reconciler.reconcile() }
     }
 
     /** Mark a projected event as skipped. */
     suspend fun markAsSkipped(event: ProjectedEvent) {
         AppLogger.d(TAG, "markAsSkipped: scheduleId=${event.scheduleId}, doseDate=${event.doseDate}")
         transactionRunner.run { recorder.record(event, MedicationHistory.STATUS_SKIPPED) }
-        afterWrite(event.medicationId)
+        reconciler.reconcile()
     }
 
     /** Edit an existing record to taken. */
@@ -106,25 +102,10 @@ class MedicationHistoryRepository(
                 AppLogger.e(TAG, "History $historyId not found, nothing changed")
                 return@run null
             }
-            historyDao.update(existing.copy(status = status, takenTime = takenTime, actualDose = actualDose))
-            recorder.syncStock(existing.medicationId, historyId, takenTime, actualDose)
+            historyDao.update(existing.answered(status, takenTime, actualDose))
             existing.medicationId
         } ?: return
-        afterWrite(medicationId)
-    }
-
-    private suspend fun afterWrite(medicationId: Int) {
         reconciler.reconcile()
-        try {
-            lowStockNotifier.checkAndNotify(medicationId)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Low stock check failed (non-fatal)", e)
-        }
-        try {
-            depletionReminderNotifier.checkAndNotify(medicationId)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Depletion check failed (non-fatal)", e)
-        }
     }
 
     /**
@@ -150,20 +131,9 @@ class MedicationHistoryRepository(
 
             val id = historyDao.insert(history)
 
-            try {
-                stockTrackingRepository.recordDoseConsumption(
-                    medicationId = medicationId,
-                    historyId = id.toInt(),
-                    doseQuantity = dose,
-                    takenTime = takenTime,
-                )
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Failed to record stock adjustment for manual dose", e)
-            }
-
             AppLogger.i(TAG, "createManualDose: Created manual history id=$id")
             id
-        }.also { afterWrite(medicationId) }
+        }.also { reconciler.reconcile() }
     }
 
     /**

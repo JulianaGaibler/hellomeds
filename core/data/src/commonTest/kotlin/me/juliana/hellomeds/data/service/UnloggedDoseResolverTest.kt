@@ -16,19 +16,14 @@ import me.juliana.hellomeds.data.backup.FakeMedicationDao
 import me.juliana.hellomeds.data.backup.FakeResolverState
 import me.juliana.hellomeds.data.backup.FakeScheduleDao
 import me.juliana.hellomeds.data.backup.FakeStockAdjustmentDao
-import me.juliana.hellomeds.data.backup.NoOpDepletionChecker
-import me.juliana.hellomeds.data.backup.NoOpLowStockChecker
 import me.juliana.hellomeds.data.backup.SnapshotTransactionRunner
 import me.juliana.hellomeds.data.createHistory
 import me.juliana.hellomeds.data.createMedication
 import me.juliana.hellomeds.data.createSchedule
 import me.juliana.hellomeds.data.dao.MedicationHistoryDao
 import me.juliana.hellomeds.data.database.entities.MedicationHistory
-import me.juliana.hellomeds.data.database.entities.StockAdjustment
-import me.juliana.hellomeds.data.model.enums.StockAdjustmentType
 import me.juliana.hellomeds.data.model.enums.TrackingPrecision
 import me.juliana.hellomeds.data.model.enums.UnloggedDoseAction
-import me.juliana.hellomeds.data.repository.StockTrackingRepository
 import me.juliana.hellomeds.data.toEpochMillis
 import me.juliana.hellomeds.data.util.TimeProvider
 import kotlin.test.BeforeTest
@@ -88,19 +83,6 @@ class UnloggedDoseResolverTest {
             timeProvider = time,
             state = state,
             reconciler = reconciler,
-            stockTracking = StockTrackingRepository(
-                medicationDao = medicationDao,
-                stockAdjustmentDao = stockDao,
-                transactionRunner = transactionRunner,
-                scheduleDao = scheduleDao,
-                lowStockNotifier = NoOpLowStockChecker(),
-                predictionEngine = StockPredictionEngine(),
-                medicationHistoryDao = historyDao,
-                depletionReminderNotifier = NoOpDepletionChecker(),
-            ),
-            stockAdjustmentDao = stockDao,
-            lowStockNotifier = NoOpLowStockChecker(),
-            depletionNotifier = NoOpDepletionChecker(),
             deviceTimeZone = { deviceZone },
         )
     }
@@ -167,20 +149,11 @@ class UnloggedDoseResolverTest {
     }
 
     @Test
-    fun takeMedication_logsAutoTaken_andDeductsStockOnlyAfterLatestRecount() = runTest {
+    fun takeMedication_logsAutoTaken_andOnlyDosesAfterTheCountConsumeStock() = runTest {
         medicationDao.medications.clear()
         medicationDao.seed(
             createMedication(id = 1, stockTrackingEnabled = true, trackingPrecision = TrackingPrecision.EXACT)
-                .copy(unloggedDoseAction = UnloggedDoseAction.TAKE),
-        )
-        // The recount on day 3 already reflects whatever was taken on days 1 to 3.
-        stockDao.insert(
-            StockAdjustment(
-                medicationId = 1,
-                quantityChange = 30.0,
-                timestamp = day(3).toEpochMillis("12:00"),
-                adjustmentType = StockAdjustmentType.MANUAL_CORRECTION.value,
-            ),
+                .copy(unloggedDoseAction = UnloggedDoseAction.TAKE, lastUserCountAt = day(3).toEpochMillis("12:00")),
         )
         scheduleDao.seed(daily())
         time.nowMs = day(6).toEpochMillis("12:00")
@@ -193,8 +166,11 @@ class UnloggedDoseResolverTest {
                 it.status == MedicationHistory.STATUS_AUTO_TAKEN && it.takenTime == it.scheduledTime
             },
         )
-        val intakes = stockDao.adjustments.filter { it.adjustmentType == StockAdjustmentType.INTAKE.value }
-        assertEquals(listOf(day(4).toEpochMillis("08:00"), day(5).toEpochMillis("08:00")), intakes.map { it.timestamp })
+        // The count on day 3 already includes the doses of days 1 to 3.
+        assertEquals(
+            listOf(true, true, true, false, false),
+            historyDao.history.sortedBy { it.scheduledTime }.map { it.exempt && it.covered == 1.0 },
+        )
     }
 
     @Test
@@ -219,38 +195,6 @@ class UnloggedDoseResolverTest {
         time.nowMs = day(10).toEpochMillis("12:00")
         resolver().resolve()
         assertEquals((5..9).map { day(it).toEpochMillis("08:00") }, autoRows().map { it.scheduledTime })
-    }
-
-    @Test
-    fun refill_doesNotStopEarlierUnloggedDosesFromDeductingStock() = runTest {
-        medicationDao.medications.clear()
-        medicationDao.seed(
-            createMedication(id = 1, stockTrackingEnabled = true, trackingPrecision = TrackingPrecision.EXACT)
-                .copy(unloggedDoseAction = UnloggedDoseAction.TAKE),
-        )
-        stockDao.insert(
-            StockAdjustment(
-                medicationId = 1,
-                quantityChange = 30.0,
-                timestamp = day(1).toEpochMillis("00:00"),
-                adjustmentType = StockAdjustmentType.INITIAL_STOCK.value,
-            ),
-        )
-        stockDao.insert(
-            StockAdjustment(
-                medicationId = 1,
-                quantityChange = 30.0,
-                timestamp = day(3).toEpochMillis("10:00"),
-                adjustmentType = StockAdjustmentType.REFILL.value,
-            ),
-        )
-        scheduleDao.seed(daily())
-        time.nowMs = day(6).toEpochMillis("12:00")
-
-        resolver().resolve()
-
-        // Day 3's 08:00 dose came before the refill but still left the old stock.
-        assertEquals(60.0 - 5, stockDao.getCurrentStock(1))
     }
 
     @Test

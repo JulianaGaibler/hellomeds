@@ -12,7 +12,6 @@ import me.juliana.hellomeds.data.database.entities.ImportanceLabel
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.database.entities.MedicationHistory
 import me.juliana.hellomeds.data.database.entities.Schedule
-import me.juliana.hellomeds.data.database.entities.StockAdjustment
 import me.juliana.hellomeds.data.model.NotificationSession
 import me.juliana.hellomeds.data.model.ProjectedEvent
 import me.juliana.hellomeds.data.model.SessionType
@@ -20,7 +19,6 @@ import me.juliana.hellomeds.data.model.enums.CycleType
 import me.juliana.hellomeds.data.model.enums.FrequencyType
 import me.juliana.hellomeds.data.model.enums.MedicationContainer
 import me.juliana.hellomeds.data.model.enums.MedicationType
-import me.juliana.hellomeds.data.model.enums.StockAdjustmentType
 import me.juliana.hellomeds.data.model.enums.TimeZoneMode
 import me.juliana.hellomeds.data.model.enums.TrackingPrecision
 
@@ -99,7 +97,6 @@ fun createMedication(
     packagingQuantity: Double? = null,
     lowStockThreshold: Double? = null,
     medicationContainer: MedicationContainer? = null,
-    currentStockQuantity: Double? = null,
     depletionReminderEnabled: Boolean = false,
     depletionAlertSent: Boolean = false,
     containerStartedAt: Long? = null,
@@ -123,7 +120,6 @@ fun createMedication(
     packagingQuantity = packagingQuantity,
     lowStockThreshold = lowStockThreshold,
     medicationContainer = medicationContainer,
-    currentStockQuantity = currentStockQuantity,
     depletionReminderEnabled = depletionReminderEnabled,
     depletionAlertSent = depletionAlertSent,
     containerStartedAt = containerStartedAt,
@@ -189,24 +185,6 @@ fun createNotificationSession(
     sessionType = sessionType,
     parentTimeSlotKey = parentTimeSlotKey,
     scheduleId = scheduleId,
-)
-
-fun createStockAdjustment(
-    id: Int = 0,
-    medicationId: Int = 1,
-    historyId: Int? = null,
-    quantityChange: Double = -1.0,
-    adjustmentType: StockAdjustmentType = StockAdjustmentType.INTAKE,
-    timestamp: Long = System.currentTimeMillis(),
-    notes: String? = null,
-): StockAdjustment = StockAdjustment(
-    id = id,
-    medicationId = medicationId,
-    historyId = historyId,
-    quantityChange = quantityChange,
-    timestamp = timestamp,
-    adjustmentType = adjustmentType.value,
-    notes = notes,
 )
 
 /** Converts a LocalDate + time-of-day string to epoch millis in the system default zone. */

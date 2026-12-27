@@ -24,6 +24,7 @@ import me.juliana.hellomeds.data.model.SessionType
 import me.juliana.hellomeds.data.preferences.NotificationPreferences
 import me.juliana.hellomeds.data.preferences.ReliabilityPreferences
 import me.juliana.hellomeds.data.service.ScheduleProjector
+import me.juliana.hellomeds.data.service.StockAlerts
 import me.juliana.hellomeds.data.support.ReconcilerDiagnostic
 import me.juliana.hellomeds.data.util.TimeProvider
 import kotlin.time.Instant
@@ -55,6 +56,7 @@ class AlarmReconciler(
     private val reliabilityPrefs: ReliabilityPreferences,
     private val missedDoseProcessor: MissedDoseProcessor,
     private val cycleNotifier: CycleNotifier,
+    private val stockAlerts: StockAlerts,
 ) : ScheduleReconciler {
 
     companion object {
@@ -99,6 +101,7 @@ class AlarmReconciler(
         cleanupCompletedSessions()
 
         cycleNotifier.postDue(now)
+        stockAlerts.reconcile()
 
         if (!notificationPrefs.notificationsEnabled.first()) {
             AppLogger.d(TAG, "Notifications disabled, cancelling alarm")

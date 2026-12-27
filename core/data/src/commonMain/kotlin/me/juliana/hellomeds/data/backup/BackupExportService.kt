@@ -12,7 +12,7 @@ import me.juliana.hellomeds.data.backup.model.BackupHistory
 import me.juliana.hellomeds.data.backup.model.BackupImportanceLabel
 import me.juliana.hellomeds.data.backup.model.BackupMedication
 import me.juliana.hellomeds.data.backup.model.BackupSchedule
-import me.juliana.hellomeds.data.backup.model.BackupStockAdjustment
+import me.juliana.hellomeds.data.backup.model.BackupStockEvent
 import me.juliana.hellomeds.data.backup.model.BackupStockSettings
 import me.juliana.hellomeds.data.dao.ImportanceLabelDao
 import me.juliana.hellomeds.data.dao.MedicationDao
@@ -25,6 +25,8 @@ import me.juliana.hellomeds.data.database.entities.MedicationHistory
 import me.juliana.hellomeds.data.database.entities.Schedule
 import me.juliana.hellomeds.data.database.entities.ScheduleRevision
 import me.juliana.hellomeds.data.database.entities.StockAdjustment
+import me.juliana.hellomeds.data.model.enums.TrackingPrecision
+import me.juliana.hellomeds.data.service.StockReader
 import me.juliana.hellomeds.data.util.TransactionRunner
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -36,6 +38,7 @@ class BackupExportService(
     private val scheduleDao: ScheduleDao,
     private val historyDao: MedicationHistoryDao,
     private val stockAdjustmentDao: StockAdjustmentDao,
+    private val stockReader: StockReader,
 ) {
 
     suspend fun generateBackup(
@@ -74,7 +77,13 @@ class BackupExportService(
                 }
 
                 val stock = if (includeStockSettings && medication.stockTrackingEnabled) {
-                    medication.toBackupStock()
+                    val level = stockReader.level(medication)
+                    medication.toBackupStock().copy(
+                        currentStockQuantity = level.total,
+                        levelInDoses = level.doses,
+                        statedContainers = level.expected
+                            .takeIf { medication.trackingPrecision == TrackingPrecision.ESTIMATED },
+                    )
                 } else {
                     null
                 }
@@ -89,8 +98,8 @@ class BackupExportService(
                     emptyList<BackupHistory>() to emptyList()
                 }
 
-                val stockAdjustments = if (includeHistory) {
-                    stockAdjustmentDao.getByMedicationId(medication.id).first().map { it.toBackup() }
+                val stockEvents = if (stock != null) {
+                    stockAdjustmentDao.getByMedicationIdSync(medication.id).map { it.toBackup() }
                 } else {
                     emptyList()
                 }
@@ -100,8 +109,14 @@ class BackupExportService(
                     schedules = schedules,
                     stock = stock,
                     history = history,
-                    stockAdjustments = stockAdjustments,
-                ).copy(unloggedHistory = unlogged, deletedSchedules = deleted)
+                ).copy(
+                    unloggedHistory = unlogged,
+                    deletedSchedules = deleted,
+                    stockEvents = stockEvents,
+                    lastUserCountAt = medication.lastUserCountAt
+                        ?.takeIf { stock != null }
+                        ?.let { Instant.fromEpochMilliseconds(it).toString() },
+                )
             }
 
             usedLabels to backupMedications
@@ -145,7 +160,6 @@ private fun Medication.toBackup(
     schedules: List<BackupSchedule>,
     stock: BackupStockSettings?,
     history: List<BackupHistory>,
-    stockAdjustments: List<BackupStockAdjustment>,
 ) = BackupMedication(
     name = name,
     displayName = displayName,
@@ -174,13 +188,11 @@ private fun Medication.toBackup(
     stock = stock,
     schedules = schedules,
     history = history,
-    stockAdjustments = stockAdjustments,
 )
 
 private fun Medication.toBackupStock() = BackupStockSettings(
     trackingEnabled = stockTrackingEnabled,
     trackingPrecision = trackingPrecision?.name,
-    currentStockQuantity = currentStockQuantity,
     lowStockThreshold = lowStockThreshold,
     packagingQuantity = packagingQuantity,
     medicationContainer = medicationContainer?.name,
@@ -237,17 +249,19 @@ private fun MedicationHistory.toBackup() = BackupHistory(
     actualDose = actualDose,
     status = status,
     notes = notes,
+    covered = covered,
+    exempt = exempt,
     createdAt = millisToIso(createdAt),
     localId = id,
     doseDate = doseDate?.toString(),
 )
 
-private fun StockAdjustment.toBackup() = BackupStockAdjustment(
-    quantityChange = quantityChange,
-    timestamp = millisToIso(timestamp),
-    adjustmentType = adjustmentType,
+private fun StockAdjustment.toBackup() = BackupStockEvent(
+    quantity = quantity,
+    timestamp = Instant.fromEpochMilliseconds(timestamp).toString(),
+    type = adjustmentType,
     notes = notes,
-    historyLocalId = historyId,
+    statedContainers = statedContainers,
 )
 
 private fun millisToIso(millis: Long): String = Instant.fromEpochMilliseconds(millis).toString()

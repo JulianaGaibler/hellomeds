@@ -51,14 +51,17 @@ data class Medication(
     // Stock tracking fields
     val stockTrackingEnabled: Boolean = false,
     val trackingPrecision: TrackingPrecision? = null, // EXACT or ESTIMATED
-    val currentStockQuantity: Double? = null, // Cached: doses for EXACT, containers for ESTIMATED
     val lowStockThreshold: Double? = null, // Doses for EXACT, containers for ESTIMATED
     val lowStockAlertSent: Boolean = false,
     val packagingQuantity: Double? = null, // Doses per container for both modes
     val medicationContainer: MedicationContainer? = null, // e.g., BOTTLE, BOX, TUBE
     val depletionReminderEnabled: Boolean = false, // ESTIMATED only: reminder when container should be depleted
     val depletionAlertSent: Boolean = false, // ESTIMATED only: one-shot flag for depletion reminder notification
-    val containerStartedAt: Long? = null, // ESTIMATED only: when the current open container was started (millis)
+    val containerStartedAt: Long? = null, // ESTIMATED only: when the current open container was opened (millis)
+    /** When the user last counted their stock. Doses the app records for earlier times are exempt. */
+    val lastUserCountAt: Long? = null,
+    /** iOS only: when a low stock notification is scheduled, or was last due. */
+    val lowStockCrossingAt: Long? = null,
     // Cycle / blister pack fields
     val cycleType: CycleType = CycleType.NONE,
     val cycleDaysActive: Int? = null, // Active pill days (e.g., 21); must be > 0 when CYCLIC
