@@ -19,11 +19,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -61,10 +58,6 @@ class TrackingViewModel(
     private val scheduleDao: ScheduleDao,
 ) : ViewModel() {
 
-    // Loading state - true once the first DB emission arrives
-    private val _hasLoaded = MutableStateFlow(false)
-    val hasLoaded: StateFlow<Boolean> = _hasLoaded.asStateFlow()
-
     // One-shot error events for UI (Snackbar)
     private val _errorEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val errorEvents: SharedFlow<String> = _errorEvents.asSharedFlow()
@@ -85,15 +78,8 @@ class TrackingViewModel(
         return adjustedInstant.toLocalDateTime(tz).date
     }
 
-    // Events for the selected date split into pending/taken/skipped/overdue
-    val scheduledEvents: StateFlow<List<ProjectedEventWithMedication>>
-
-    val takenEvents: StateFlow<List<ProjectedEventWithMedication>>
-
-    val skippedEvents: StateFlow<List<ProjectedEventWithMedication>>
-
-    /** Overdue events from the previous 24h (carry-forward, only when viewing today). */
-    val overdueEvents: StateFlow<List<ProjectedEventWithMedication>>
+    /** Null until the first day has loaded. Keeps the previous day while the next one loads. */
+    val trackingDay: StateFlow<TrackingDay?>
 
     // All medications for as-needed logging
     val allMedications: StateFlow<List<Medication>>
@@ -108,34 +94,13 @@ class TrackingViewModel(
     val completionStatusMap: StateFlow<Map<LocalDate, me.juliana.hellomeds.data.model.DayCompletionStatus>>
 
     init {
-        // Combine selected date with events to get reactive updates
-        val eventsFlow = _selectedDate.flatMapLatest { date ->
+        trackingDay = trackingDays(_selectedDate) { date ->
             val isToday = date == getAdjustedCurrentDate()
             historyRepository.getEventsForDateWithMedication(date, isToday)
-        }
-
-        scheduledEvents = eventsFlow.map { it.pending }.distinctUntilChanged().stateIn(
+        }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList(),
-        )
-
-        takenEvents = eventsFlow.map { it.taken }.distinctUntilChanged().stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList(),
-        )
-
-        skippedEvents = eventsFlow.map { it.skipped }.distinctUntilChanged().stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList(),
-        )
-
-        overdueEvents = eventsFlow.map { it.overdue }.distinctUntilChanged().stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList(),
+            initialValue = null,
         )
 
         allMedications = medicationDao.getActive().stateIn(
@@ -152,13 +117,12 @@ class TrackingViewModel(
 
         // Missed dose banner for cyclic medications: only show for today/yesterday
         showMissedDoseBanner = combine(
-            skippedEvents,
+            trackingDay.filterNotNull(),
             medicationDao.getActive(),
-            _selectedDate,
-        ) { skipped, medications, selectedDate ->
+        ) { day, medications ->
             val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
             val yesterday = today.plus(-1, DateTimeUnit.DAY)
-            if (selectedDate != today && selectedDate != yesterday) return@combine false
+            if (day.date != today && day.date != yesterday) return@combine false
 
             val cyclicMedIds = medications
                 .filter { it.cycleType == CycleType.CYCLIC }
@@ -166,7 +130,7 @@ class TrackingViewModel(
                 .toSet()
             if (cyclicMedIds.isEmpty()) return@combine false
 
-            skipped.any { ewm ->
+            day.events.skipped.any { ewm ->
                 ewm.event.medicationId in cyclicMedIds && !ewm.event.isPlacebo
             }
         }.stateIn(
@@ -197,17 +161,14 @@ class TrackingViewModel(
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyMap(),
         )
-
-        // Mark as loaded once the first DB emission arrives
-        viewModelScope.launch {
-            eventsFlow.first()
-            _hasLoaded.value = true
-        }
     }
 
     fun setSelectedDate(date: LocalDate) {
         _selectedDate.value = date
     }
+
+    /** The date of the rows on screen, which trails the selection while a day loads. */
+    private fun shownDate(): LocalDate = trackingDay.value?.date ?: _selectedDate.value
 
     private fun validateTwoDayWindow(event: ProjectedEvent, operation: String): Boolean {
         return TwoDayWindowValidator.validate(event, operation)
@@ -234,7 +195,7 @@ class TrackingViewModel(
                     "Processing log: scheduleId=${event.scheduleId}, status=${log.status}, scheduledTime=${event.scheduledTime}",
                 )
 
-                val takenTime = LocalDateTime(_selectedDate.value, log.time)
+                val takenTime = LocalDateTime(shownDate(), log.time)
                     .toInstant(TimeZone.currentSystemDefault())
                     .toEpochMilliseconds()
 
@@ -389,7 +350,7 @@ class TrackingViewModel(
                 "Logging scheduled item: schedule=${event.scheduleId}, isSkipped=$isSkipped, dose=$dose, time=$time",
             )
             try {
-                val timeMillis = LocalDateTime(_selectedDate.value, time)
+                val timeMillis = LocalDateTime(shownDate(), time)
                     .toInstant(TimeZone.currentSystemDefault())
                     .toEpochMilliseconds()
 
@@ -420,7 +381,7 @@ class TrackingViewModel(
                 "Updating logged item: historyId=${event.historyRecord?.id}, status=$status, dose=$dose, time=$time",
             )
             try {
-                val timeMillis = LocalDateTime(_selectedDate.value, time)
+                val timeMillis = LocalDateTime(shownDate(), time)
                     .toInstant(TimeZone.currentSystemDefault())
                     .toEpochMilliseconds()
 

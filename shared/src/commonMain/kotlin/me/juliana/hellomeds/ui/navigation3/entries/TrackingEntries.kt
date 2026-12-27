@@ -25,26 +25,23 @@ fun TrackingScreenEntry(
     onNotificationHandled: () -> Unit = {},
 ) {
     val viewModel: TrackingViewModel = koinViewModel()
-    val scheduledEvents by viewModel.scheduledEvents.collectAsStateWithLifecycle()
-    val takenEvents by viewModel.takenEvents.collectAsStateWithLifecycle()
-    val skippedEvents by viewModel.skippedEvents.collectAsStateWithLifecycle()
-    val overdueEvents by viewModel.overdueEvents.collectAsStateWithLifecycle()
+    val day by viewModel.trackingDay.collectAsStateWithLifecycle()
     val allMedications by viewModel.allMedications.collectAsStateWithLifecycle()
     val allSchedules by viewModel.allSchedules.collectAsStateWithLifecycle()
     val selectedDate by viewModel.selectedDate.collectAsStateWithLifecycle()
-    val hasLoaded by viewModel.hasLoaded.collectAsStateWithLifecycle()
     val showMissedDoseBanner by viewModel.showMissedDoseBanner.collectAsStateWithLifecycle()
 
     TrackingScreen(
         state = TrackingScreenState(
-            scheduledEvents = scheduledEvents,
-            takenEvents = takenEvents,
-            skippedEvents = skippedEvents,
-            overdueEvents = overdueEvents,
+            scheduledEvents = day?.events?.pending.orEmpty(),
+            takenEvents = day?.events?.taken.orEmpty(),
+            skippedEvents = day?.events?.skipped.orEmpty(),
+            overdueEvents = day?.events?.overdue.orEmpty(),
             allMedications = allMedications,
             allSchedules = allSchedules,
             selectedDate = selectedDate,
-            hasLoaded = hasLoaded,
+            eventsDate = day?.date ?: selectedDate,
+            hasLoaded = day != null,
             notificationEventIds = notificationEventIds,
             notificationGroupingMode = notificationGroupingMode,
             showMissedDoseBanner = showMissedDoseBanner,

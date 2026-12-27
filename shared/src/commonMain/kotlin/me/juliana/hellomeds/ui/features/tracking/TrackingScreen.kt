@@ -134,6 +134,8 @@ data class TrackingScreenState(
     val allMedications: List<Medication>,
     val allSchedules: List<Schedule>,
     val selectedDate: LocalDate,
+    /** The day the event lists belong to, which trails [selectedDate] while a day loads. */
+    val eventsDate: LocalDate = selectedDate,
     val hasLoaded: Boolean = true,
     val notificationEventIds: IntArray? = null,
     val notificationGroupingMode: String? = null,
@@ -196,7 +198,7 @@ fun TrackingScreen(
     val nowMs = timeProvider.nowMillis()
     val today = Instant.fromEpochMilliseconds(nowMs)
         .toLocalDateTime(TimeZone.currentSystemDefault()).date
-    val isTodaySelected = state.selectedDate == today
+    val isTodaySelected = state.eventsDate == today
 
     val (pastTodayPending, futureTodayPending) = if (isTodaySelected) {
         scheduledEvents.partition { it.event.scheduledTime <= nowMs }
