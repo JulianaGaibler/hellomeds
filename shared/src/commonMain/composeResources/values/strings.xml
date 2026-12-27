@@ -1271,6 +1271,13 @@
     <string name="unlogged_dose_take_hint">Only choose this if you reliably take this medication. Automatically taken doses are deducted from your stock, and you can correct any of them in your history.</string>
     <string name="tracking_auto_logged_label">Auto-logged</string>
     <string name="tracking_not_logged_label">Not logged</string>
+    <string name="due_dose_title">Doses that are due</string>
+    <string name="due_dose_message">These doses are due and not logged. What happened to them?</string>
+    <string name="due_dose_taken">Taken</string>
+    <string name="due_dose_skipped">Skipped</string>
+    <string name="due_dose_not_yet">Not yet</string>
+    <string name="due_dose_keep">Leave pending</string>
+    <string name="due_dose_unlogged">Leave unlogged</string>
     <string name="tracking_auto_logged_hint">This dose was logged automatically because it was not logged within 24 hours. Saving replaces it with your entry.</string>
     <string name="medication_clear_data">Clear data…</string>
     <string name="clear_data_title">Clear data</string>

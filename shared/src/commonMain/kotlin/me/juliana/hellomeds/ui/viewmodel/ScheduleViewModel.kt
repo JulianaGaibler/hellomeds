@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.juliana.hellomeds.data.database.entities.Schedule
@@ -14,6 +15,7 @@ import me.juliana.hellomeds.data.repository.ScheduleRepository
 
 class ScheduleViewModel(
     private val repository: ScheduleRepository,
+    private val dueDoseGate: DueDoseGate,
 ) : ViewModel() {
 
     val allSchedules: StateFlow<List<Schedule>> = repository.getAll().stateIn(
@@ -34,21 +36,26 @@ class ScheduleViewModel(
         }
     }
 
-    fun updateSchedule(schedule: Schedule) {
-        viewModelScope.launch {
-            repository.update(schedule)
-        }
-    }
+    fun updateSchedule(schedule: Schedule) = dueDoseGate.submit(
+        removes = false,
+        dueDoses = { repository.dueDosesForUpdate(schedule) },
+        onError = {},
+    ) { repository.update(schedule, it) }
 
-    fun deleteSchedule(schedule: Schedule) {
-        viewModelScope.launch {
-            repository.delete(schedule)
-        }
-    }
+    fun deleteSchedule(schedule: Schedule) = dueDoseGate.submit(
+        removes = true,
+        dueDoses = { repository.dueDosesForRemoval(schedule) },
+        onError = {},
+    ) { repository.delete(schedule, it) }
 
     fun archiveSchedule(scheduleId: Int) {
         viewModelScope.launch {
-            repository.archive(scheduleId)
+            val schedule = repository.getById(scheduleId).first() ?: return@launch
+            dueDoseGate.submit(
+                removes = true,
+                dueDoses = { repository.dueDosesForRemoval(schedule) },
+                onError = {},
+            ) { repository.archive(scheduleId, it) }
         }
     }
 

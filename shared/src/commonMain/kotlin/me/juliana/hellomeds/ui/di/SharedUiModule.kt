@@ -6,6 +6,7 @@ package me.juliana.hellomeds.ui.di
 import me.juliana.hellomeds.ui.util.StockGraphBuilder
 import me.juliana.hellomeds.ui.viewmodel.AutoBackupViewModel
 import me.juliana.hellomeds.ui.viewmodel.BackupViewModel
+import me.juliana.hellomeds.ui.viewmodel.DueDoseGate
 import me.juliana.hellomeds.ui.viewmodel.EditMedicationViewModel
 import me.juliana.hellomeds.ui.viewmodel.ImportanceLabelViewModel
 import me.juliana.hellomeds.ui.viewmodel.MedicationViewModel
@@ -22,6 +23,7 @@ import org.koin.dsl.module
  */
 val sharedUiModule = module {
     single { StockGraphBuilder(get(), get(), get()) }
+    single { DueDoseGate(get()) }
 
     viewModelOf(::MedicationViewModel)
     viewModelOf(::EditMedicationViewModel)

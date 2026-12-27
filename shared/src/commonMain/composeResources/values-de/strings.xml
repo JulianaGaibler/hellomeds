@@ -677,6 +677,13 @@
 	<string name="unlogged_dose_take_hint">Wähle dies nur, wenn du dieses Medikament zuverlässig einnimmst. Automatisch eingenommene Einnahmen werden vom Vorrat abgezogen, und du kannst sie im Verlauf jederzeit korrigieren.</string>
 	<string name="tracking_auto_logged_label">Automatisch erfasst</string>
 	<string name="tracking_not_logged_label">Nicht erfasst</string>
+	<string name="due_dose_title">Fällige Einnahmen</string>
+	<string name="due_dose_message">Diese Einnahmen sind fällig und noch nicht erfasst. Was ist mit ihnen passiert?</string>
+	<string name="due_dose_taken">Eingenommen</string>
+	<string name="due_dose_skipped">Übersprungen</string>
+	<string name="due_dose_not_yet">Noch nicht</string>
+	<string name="due_dose_keep">Offen lassen</string>
+	<string name="due_dose_unlogged">Nicht erfassen</string>
 	<string name="tracking_auto_logged_hint">Diese Einnahme wurde automatisch erfasst, weil sie nicht innerhalb von 24 Stunden protokolliert wurde. Beim Speichern wird sie durch deinen Eintrag ersetzt.</string>
 
 	<!-- Notification Settings -->

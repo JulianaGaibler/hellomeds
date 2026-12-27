@@ -69,6 +69,7 @@ class MedicationViewModel(
     private val medicationDao: MedicationDao,
     private val displayFormatter: MedicationDisplayFormatter,
     private val dataClearer: MedicationDataClearer,
+    private val dueDoseGate: DueDoseGate,
 ) : ViewModel() {
 
     // Loading state - true once the first DB emission arrives
@@ -132,6 +133,10 @@ class MedicationViewModel(
         }.flowOn(Dispatchers.Default)
     }
 
+    private suspend fun emitSaveError() {
+        _errorEvents.emit(getString(Res.string.medication_error_save))
+    }
+
     private fun launchGuarded(block: suspend () -> Unit) {
         viewModelScope.launch {
             try {
@@ -177,11 +182,11 @@ class MedicationViewModel(
         }
     }
 
-    fun archiveMedication(medicationId: Int) {
-        launchGuarded {
-            medicationRepository.archive(medicationId)
-        }
-    }
+    fun archiveMedication(medicationId: Int) = dueDoseGate.submit(
+        removes = true,
+        dueDoses = { medicationRepository.dueDosesForRemoval(medicationId) },
+        onError = ::emitSaveError,
+    ) { medicationRepository.archive(medicationId, it) }
 
     fun unarchiveMedication(medicationId: Int) {
         launchGuarded {
@@ -190,24 +195,20 @@ class MedicationViewModel(
     }
 
     /** Applies [edit] to the stored medication, not to a snapshot that may be out of date. */
-    fun editMedication(medicationId: Int, edit: (Medication) -> Medication) {
-        launchGuarded {
-            medicationRepository.edit(medicationId, edit)
-        }
-    }
+    fun editMedication(medicationId: Int, edit: (Medication) -> Medication) = dueDoseGate.submit(
+        removes = false,
+        dueDoses = { medicationRepository.dueDosesForEdit(medicationId, edit) },
+        onError = ::emitSaveError,
+    ) { medicationRepository.edit(medicationId, edit, it) }
 
-    fun updateMedication(medication: Medication) {
-        launchGuarded {
-            medicationRepository.update(medication)
-        }
-    }
+    fun updateMedication(medication: Medication) = editMedication(medication.id) { medication }
 
     fun updateMedicationNotes(medicationId: Int, notes: String) {
         launchGuarded {
             val medication = medicationRepository.getById(medicationId).first()
             medication?.let {
                 val updated = it.copy(notes = notes.trim().ifEmpty { null })
-                medicationRepository.update(updated)
+                editMedication(medicationId) { updated }
             }
         }
     }
@@ -217,7 +218,7 @@ class MedicationViewModel(
             val medication = medicationRepository.getById(medicationId).first()
             medication?.let {
                 val updated = it.copy(importanceLabelId = importanceLabelId)
-                medicationRepository.update(updated)
+                editMedication(medicationId) { updated }
             }
         }
     }
@@ -265,7 +266,7 @@ class MedicationViewModel(
                 cycleHasPlacebos = hasPlacebos,
                 cycleStartDate = startDate,
             )
-            medicationRepository.update(updated)
+            editMedication(medicationId) { updated }
         }
     }
 
@@ -273,7 +274,7 @@ class MedicationViewModel(
         launchGuarded {
             val medication = medicationRepository.getById(medicationId).first() ?: return@launchGuarded
             val updated = medication.copy(timeZoneMode = timeZoneMode)
-            medicationRepository.update(updated)
+            editMedication(medicationId) { updated }
         }
     }
 
@@ -283,7 +284,7 @@ class MedicationViewModel(
             val today = kotlin.time.Clock.System.now()
                 .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault()).date
             val updated = medication.copy(cycleStartDate = today)
-            medicationRepository.update(updated)
+            editMedication(medicationId) { updated }
         }
     }
 
@@ -295,7 +296,7 @@ class MedicationViewModel(
             val updated = medication.copy(
                 cycleStartDate = today.minus(dayInCycle - 1, DateTimeUnit.DAY),
             )
-            medicationRepository.update(updated)
+            editMedication(medicationId) { updated }
         }
     }
 

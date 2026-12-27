@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import me.juliana.hellomeds.data.dao.MedicationDao
 import me.juliana.hellomeds.data.util.ReliabilityState
 import me.juliana.hellomeds.data.util.ReliabilityStateProvider
+import me.juliana.hellomeds.ui.components.medication.DueDoseDialogHost
 import me.juliana.hellomeds.ui.compat.collectAsStateWithLifecycle
 import me.juliana.hellomeds.ui.components.reliability.ReliabilityBanner
 import me.juliana.hellomeds.ui.components.reliability.showsBanner
@@ -93,6 +94,7 @@ fun HelloMedsApp(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
         ) {
+            DueDoseDialogHost()
             Column(modifier = Modifier.fillMaxSize()) {
                 ReliabilityBanner(
                     state = reliabilityState,
