@@ -37,8 +37,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
+import me.juliana.hellomeds.data.database.entities.MedicationHistory
+import me.juliana.hellomeds.data.util.TimeProvider
+import me.juliana.hellomeds.ui.components.list.SmartListDatePickerItem
+import org.koin.compose.koinInject
 import kotlinx.datetime.toLocalDateTime
 import me.juliana.hellomeds.data.model.ProjectedEvent
 import me.juliana.hellomeds.data.model.ProjectedEventWithMedication
@@ -51,6 +56,8 @@ import me.juliana.hellomeds.shared.log_medication_as_needed
 import me.juliana.hellomeds.shared.log_medication_edit_title
 import me.juliana.hellomeds.shared.log_medication_scheduled
 import me.juliana.hellomeds.shared.log_medication_time
+import me.juliana.hellomeds.shared.log_medication_date
+import me.juliana.hellomeds.shared.log_medication_future
 import me.juliana.hellomeds.shared.log_medication_title
 import me.juliana.hellomeds.ui.compat.platformContext
 import me.juliana.hellomeds.ui.components.list.AutoSmartList
@@ -81,13 +88,14 @@ fun MedicationLogBottomSheet(
     isScheduled: Boolean,
     onDismiss: () -> Unit,
     onDelete: (ProjectedEvent) -> Unit,
-    onSave: (ProjectedEvent, LocalTime, Double, LogStatus?) -> Unit,
+    onSave: (ProjectedEvent, LocalDateTime, Double, LogStatus?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     platformContext()
     val medication = eventWithMedication.medication
     val event = eventWithMedication.event
-    val isNewLog = event.historyRecord == null
+    // An undone dose is logged like a new one.
+    val isNewLog = event.historyRecord == null || event.historyRecord?.status == MedicationHistory.STATUS_UNLOGGED
 
     val initialTime = (event.historyRecord?.takenTime ?: event.scheduledTime).let {
         Instant.fromEpochMilliseconds(it)
@@ -98,12 +106,19 @@ fun MedicationLogBottomSheet(
     var dose by remember { mutableStateOf(event.historyRecord?.actualDose ?: event.dose) }
     var status by remember {
         mutableStateOf(
-            when (event.historyRecord?.status) {
-                "SKIPPED", "AUTO_SKIPPED" -> LogStatus.SKIPPED
+            when {
+                event.historyRecord?.status == MedicationHistory.STATUS_SKIPPED -> LogStatus.SKIPPED
+                event.historyRecord?.status == MedicationHistory.STATUS_AUTO_SKIPPED -> LogStatus.SKIPPED
+                // An old undone dose was deliberately left open, so nothing is preselected.
+                event.isNotLogged -> null
                 else -> LogStatus.TAKEN
             },
         )
     }
+    var pickedDate by remember { mutableStateOf<LocalDate?>(null) }
+    val takenAt = takenAt(event, selectedTime, pickedDate)
+    val timeProvider: TimeProvider = koinInject()
+    val isFuture = status != LogStatus.SKIPPED && takenAt.isAfter(timeProvider.nowMillis())
     var showTimePicker by remember { mutableStateOf(false) }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -188,6 +203,15 @@ fun MedicationLogBottomSheet(
                             )
                         },
                         SmartListItemConfig(visible = true) { shapes, visible ->
+                            SmartListDatePickerItem(
+                                label = stringResource(Res.string.log_medication_date),
+                                date = takenAt.date,
+                                onDateChange = { pickedDate = it },
+                                shapes = shapes,
+                                visible = visible,
+                            )
+                        },
+                        SmartListItemConfig(visible = true) { shapes, visible ->
                             DoseInputListItem(
                                 dose = dose,
                                 medicationType = medication.type,
@@ -213,6 +237,16 @@ fun MedicationLogBottomSheet(
                 )
             }
 
+            if (isFuture) {
+                item {
+                    Text(
+                        text = stringResource(Res.string.log_medication_future),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+
             // Actions — taller buttons so the primary edit decisions feel like
             // real CTAs; kept at row edges with whitespace between rather than
             // glued together, so Delete sits clearly apart from Save.
@@ -235,8 +269,9 @@ fun MedicationLogBottomSheet(
 
                     Button(
                         onClick = {
-                            onSave(event, selectedTime, dose, if (isScheduled) status else null)
+                            onSave(event, takenAt, dose, if (isScheduled) status else null)
                         },
+                        enabled = !isFuture && (!isScheduled || status != null),
                         modifier = Modifier.defaultMinSize(minHeight = 56.dp),
                     ) {
                         Text(stringResource(Res.string.action_save))

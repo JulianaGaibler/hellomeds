@@ -36,7 +36,7 @@ object CompletionStatusCalculator {
         // Group events by date
         val tz = TimeZone.currentSystemDefault()
         val eventsByDate = events.groupBy { event ->
-            Instant.fromEpochMilliseconds(event.scheduledTime)
+            event.doseDate ?: Instant.fromEpochMilliseconds(event.scheduledTime)
                 .toLocalDateTime(tz)
                 .date
         }

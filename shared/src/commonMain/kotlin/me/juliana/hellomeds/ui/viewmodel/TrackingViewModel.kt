@@ -27,9 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
-import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
-import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
@@ -142,18 +140,13 @@ class TrackingViewModel(
         // Create reactive completion status map for all dates in picker range
         completionStatusMap = combine(
             historyRepository.getAll(),
-            scheduleDao.getActive(),
-        ) { _, _ ->
+            scheduleDao.observeAllForProjection(),
+            scheduleDao.observeRevisions(),
+        ) { _, _, _ ->
             val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
             val startDate = today.plus(-30, DateTimeUnit.DAY)
             val endDate = today.plus(30, DateTimeUnit.DAY)
-            val startMillis =
-                startDate.atStartOfDayIn(TimeZone.currentSystemDefault()).toEpochMilliseconds()
-            val endMillis =
-                endDate.plus(1, DateTimeUnit.DAY).atStartOfDayIn(TimeZone.currentSystemDefault())
-                    .toEpochMilliseconds()
-
-            val projected = projector.projectEvents(startMillis, endMillis)
+            val projected = projector.projectDates(startDate, endDate)
 
             CompletionStatusCalculator.calculate(projected, startDate, endDate)
         }.stateIn(
@@ -166,9 +159,6 @@ class TrackingViewModel(
     fun setSelectedDate(date: LocalDate) {
         _selectedDate.value = date
     }
-
-    /** The date of the rows on screen, which trails the selection while a day loads. */
-    private fun shownDate(): LocalDate = trackingDay.value?.date ?: _selectedDate.value
 
     private fun validateTwoDayWindow(event: ProjectedEvent, operation: String): Boolean {
         return TwoDayWindowValidator.validate(event, operation)
@@ -195,7 +185,7 @@ class TrackingViewModel(
                     "Processing log: scheduleId=${event.scheduleId}, status=${log.status}, scheduledTime=${event.scheduledTime}",
                 )
 
-                val takenTime = LocalDateTime(shownDate(), log.time)
+                val takenTime = log.takenAt
                     .toInstant(TimeZone.currentSystemDefault())
                     .toEpochMilliseconds()
 
@@ -339,7 +329,7 @@ class TrackingViewModel(
         }
     }
 
-    fun logScheduledItem(event: ProjectedEvent, time: LocalTime, dose: Double, isSkipped: Boolean) {
+    fun logScheduledItem(event: ProjectedEvent, takenAt: LocalDateTime, dose: Double, isSkipped: Boolean) {
         viewModelScope.launch {
             if (!validateTwoDayWindow(event, "logScheduledItem")) {
                 return@launch
@@ -347,10 +337,10 @@ class TrackingViewModel(
 
             AppLogger.d(
                 "TrackingViewModel",
-                "Logging scheduled item: schedule=${event.scheduleId}, isSkipped=$isSkipped, dose=$dose, time=$time",
+                "Logging scheduled item: schedule=${event.scheduleId}, isSkipped=$isSkipped, dose=$dose, at=$takenAt",
             )
             try {
-                val timeMillis = LocalDateTime(shownDate(), time)
+                val timeMillis = takenAt
                     .toInstant(TimeZone.currentSystemDefault())
                     .toEpochMilliseconds()
 
@@ -370,7 +360,7 @@ class TrackingViewModel(
         }
     }
 
-    fun updateLoggedItem(event: ProjectedEvent, time: LocalTime, dose: Double, status: LogStatus?) {
+    fun updateLoggedItem(event: ProjectedEvent, takenAt: LocalDateTime, dose: Double, status: LogStatus?) {
         viewModelScope.launch {
             if (!validateTwoDayWindow(event, "updateLoggedItem")) {
                 return@launch
@@ -378,10 +368,10 @@ class TrackingViewModel(
 
             AppLogger.d(
                 "TrackingViewModel",
-                "Updating logged item: historyId=${event.historyRecord?.id}, status=$status, dose=$dose, time=$time",
+                "Updating logged item: historyId=${event.historyRecord?.id}, status=$status, dose=$dose, at=$takenAt",
             )
             try {
-                val timeMillis = LocalDateTime(shownDate(), time)
+                val timeMillis = takenAt
                     .toInstant(TimeZone.currentSystemDefault())
                     .toEpochMilliseconds()
 

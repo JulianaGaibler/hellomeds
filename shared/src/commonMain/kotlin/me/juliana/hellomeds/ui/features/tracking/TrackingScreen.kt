@@ -50,12 +50,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.LocalTime
+import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.minus
 import kotlinx.datetime.toLocalDateTime
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.database.entities.Schedule
+import me.juliana.hellomeds.data.database.entities.MedicationHistory
 import me.juliana.hellomeds.data.model.ProjectedEvent
 import me.juliana.hellomeds.data.model.ProjectedEventWithMedication
 import me.juliana.hellomeds.data.model.enums.MedicationBackgroundShape
@@ -68,6 +69,7 @@ import me.juliana.hellomeds.designsystem.component.AppSnackbarHost
 import me.juliana.hellomeds.designsystem.testing.ScreenshotTestTags
 import me.juliana.hellomeds.shared.Res
 import me.juliana.hellomeds.shared.tracking_auto_logged_label
+import me.juliana.hellomeds.shared.tracking_not_logged_label
 import me.juliana.hellomeds.shared.accessibility_close_menu
 import me.juliana.hellomeds.shared.accessibility_collapsed
 import me.juliana.hellomeds.shared.accessibility_expanded
@@ -153,8 +155,8 @@ data class TrackingScreenActions(
     val onSaveAsNeededLogs: (List<AsNeededMedicationLog>) -> Unit,
     val onMarkAsTaken: (ProjectedEventWithMedication) -> Unit,
     val onMarkAsSkipped: (ProjectedEventWithMedication) -> Unit,
-    val onLogScheduledItem: (ProjectedEvent, LocalTime, Double, Boolean) -> Unit,
-    val onUpdateLoggedItem: (ProjectedEvent, LocalTime, Double, LogStatus?) -> Unit,
+    val onLogScheduledItem: (ProjectedEvent, LocalDateTime, Double, Boolean) -> Unit,
+    val onUpdateLoggedItem: (ProjectedEvent, LocalDateTime, Double, LogStatus?) -> Unit,
     val onDeleteLoggedItem: (ProjectedEvent) -> Unit,
     val onNotificationHandled: () -> Unit = {},
 )
@@ -758,7 +760,9 @@ fun TrackingScreen(
     if (showMedicationLogSheet && selectedEventForDialog != null) {
         val eventWithMed = selectedEventForDialog!!
         val isScheduled = eventWithMed.event.scheduleId != 0
-        val isNewLog = eventWithMed.event.historyRecord == null
+        val isNewLog = eventWithMed.event.historyRecord.let {
+            it == null || it.status == MedicationHistory.STATUS_UNLOGGED
+        }
         MedicationLogBottomSheet(
             eventWithMedication = eventWithMed,
             date = selectedDate,
@@ -896,7 +900,9 @@ private fun MedicationLogListItem(
             }
         },
         supportingContent = {
-            if (event.isAutoResolved) {
+            if (event.isNotLogged) {
+                Text("$typeAndStrength · ${stringResource(Res.string.tracking_not_logged_label)}")
+            } else if (event.isAutoResolved) {
                 Text("$typeAndStrength · ${stringResource(Res.string.tracking_auto_logged_label)}")
             } else {
                 Text(typeAndStrength)

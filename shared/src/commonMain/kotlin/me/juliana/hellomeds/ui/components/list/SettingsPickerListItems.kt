@@ -162,7 +162,7 @@ fun SmartListDatePickerItem(
 
     if (showDatePicker) {
         val datePickerState = rememberDatePickerState(
-            initialSelectedDateMillis = date?.atStartOfDayIn(TimeZone.currentSystemDefault())
+            initialSelectedDateMillis = date?.atStartOfDayIn(TimeZone.UTC)
                 ?.toEpochMilliseconds(),
         )
 
@@ -173,7 +173,7 @@ fun SmartListDatePickerItem(
                     datePickerState.selectedDateMillis?.let { millis ->
                         onDateChange(
                             Instant.fromEpochMilliseconds(millis)
-                                .toLocalDateTime(TimeZone.currentSystemDefault()).date,
+                                .toLocalDateTime(TimeZone.UTC).date,
                         )
                     }
                     showDatePicker = false

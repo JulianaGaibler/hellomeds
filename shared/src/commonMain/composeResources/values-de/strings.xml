@@ -425,6 +425,8 @@
 	<string name="log_medication_status_taken">Eingenommen</string>
 	<string name="log_medication_action_log">Loggen</string>
 	<string name="log_medication_time">Uhrzeit</string>
+	<string name="log_medication_date">Datum</string>
+	<string name="log_medication_future">Dieser Zeitpunkt liegt in der Zukunft</string>
 
 	<!-- Date Formatting -->
 	<string name="date_format_weekday_date">%1$s, %2$s</string>
@@ -674,6 +676,7 @@
 	<string name="unlogged_dose_action_take">Als eingenommen markieren</string>
 	<string name="unlogged_dose_take_hint">Wähle dies nur, wenn du dieses Medikament zuverlässig einnimmst. Automatisch eingenommene Einnahmen werden vom Vorrat abgezogen, und du kannst sie im Verlauf jederzeit korrigieren.</string>
 	<string name="tracking_auto_logged_label">Automatisch erfasst</string>
+	<string name="tracking_not_logged_label">Nicht erfasst</string>
 	<string name="tracking_auto_logged_hint">Diese Einnahme wurde automatisch erfasst, weil sie nicht innerhalb von 24 Stunden protokolliert wurde. Beim Speichern wird sie durch deinen Eintrag ersetzt.</string>
 
 	<!-- Notification Settings -->

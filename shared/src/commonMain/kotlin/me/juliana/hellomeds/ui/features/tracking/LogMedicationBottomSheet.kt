@@ -33,6 +33,9 @@ import androidx.compose.ui.unit.dp
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
+import me.juliana.hellomeds.data.util.TimeProvider
+import me.juliana.hellomeds.ui.components.list.SmartListDatePickerItem
+import org.koin.compose.koinInject
 import kotlinx.datetime.toLocalDateTime
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.model.ProjectedEventWithMedication
@@ -52,6 +55,8 @@ import me.juliana.hellomeds.shared.log_medication_empty_scheduled
 import me.juliana.hellomeds.shared.log_medication_scheduled
 import me.juliana.hellomeds.shared.log_medication_status_taken
 import me.juliana.hellomeds.shared.log_medication_time
+import me.juliana.hellomeds.shared.log_medication_date
+import me.juliana.hellomeds.shared.log_medication_future
 import me.juliana.hellomeds.shared.log_medication_title
 import androidx.compose.material3.ToggleButton
 import me.juliana.hellomeds.ui.compat.platformContext
@@ -98,6 +103,7 @@ fun LogMedicationBottomSheet(
 ) {
     platformContext()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val timeProvider: TimeProvider = koinInject()
 
     var scheduledMedicationStates by remember(scheduledEvents) {
         mutableStateOf(
@@ -220,6 +226,12 @@ fun LogMedicationBottomSheet(
                                         this[index] = this[index].copy(time = newTime)
                                     }
                             },
+                            onDateChange = { newDate ->
+                                scheduledMedicationStates =
+                                    scheduledMedicationStates.toMutableList().apply {
+                                        this[index] = this[index].copy(date = newDate)
+                                    }
+                            },
                             onLogToggle = {
                                 scheduledMedicationStates =
                                     scheduledMedicationStates.toMutableList().apply {
@@ -231,6 +243,7 @@ fun LogMedicationBottomSheet(
                                                 status = LogStatus.TAKEN,
                                                 dose = defaultDose,
                                                 time = defaultTime,
+                                                date = null,
                                             )
                                         } else {
                                             current.copy(
@@ -290,6 +303,23 @@ fun LogMedicationBottomSheet(
                 }
             }
 
+            val timeNow = timeProvider.nowMillis()
+            val anyFuture = mode == LogMedicationMode.SCHEDULED &&
+                scheduledMedicationStates.any {
+                    it.included && it.status == LogStatus.TAKEN && it.takenAt.isAfter(timeNow)
+                }
+            if (anyFuture) {
+                item {
+                    Text(
+                        text = stringResource(Res.string.log_medication_future),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
             // Save button
             item {
                 Button(
@@ -309,6 +339,7 @@ fun LogMedicationBottomSheet(
                         }
                         onDismiss()
                     },
+                    enabled = !anyFuture,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 48.dp)
@@ -335,6 +366,7 @@ private fun ScheduledMedicationItem(
     onStatusChange: (LogStatus) -> Unit,
     onDoseChange: (Double) -> Unit,
     onTimeChange: (LocalTime) -> Unit,
+    onDateChange: (LocalDate?) -> Unit,
     onLogToggle: () -> Unit,
     onExpandToggle: () -> Unit,
     modifier: Modifier = Modifier,
@@ -433,6 +465,15 @@ private fun ScheduledMedicationItem(
                     label = stringResource(Res.string.log_medication_time),
                     time = medicationLog.time,
                     onTimeChange = onTimeChange,
+                    shapes = shapes,
+                    visible = visible,
+                )
+            },
+            SmartListItemConfig(visible = isLogged && medicationLog.isExpanded) { shapes, visible ->
+                SmartListDatePickerItem(
+                    label = stringResource(Res.string.log_medication_date),
+                    date = medicationLog.takenAt.date,
+                    onDateChange = onDateChange,
                     shapes = shapes,
                     visible = visible,
                 )

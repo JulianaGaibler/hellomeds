@@ -3,6 +3,8 @@
 
 package me.juliana.hellomeds.ui.features.tracking
 
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.model.ProjectedEventWithMedication
@@ -15,7 +17,11 @@ data class ScheduledMedicationLog(
     val dose: Double,
     val time: LocalTime,
     val isExpanded: Boolean,
-)
+    /** Null until the user picks a date, so it follows the time. */
+    val date: LocalDate? = null,
+) {
+    val takenAt: LocalDateTime get() = takenAt(eventWithMedication.event, time, date)
+}
 
 data class AsNeededMedicationLog(
     val medication: Medication,

@@ -140,7 +140,7 @@ fun DoseInputListItem(
 
 @Composable
 fun StatusSegmentedButton(
-    selectedStatus: LogStatus,
+    selectedStatus: LogStatus?,
     onStatusChange: (LogStatus) -> Unit,
     modifier: Modifier = Modifier,
 ) {
