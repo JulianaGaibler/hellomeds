@@ -22,6 +22,7 @@ import me.juliana.hellomeds.data.repository.MedicationRepository
 import me.juliana.hellomeds.data.repository.ScheduleRepository
 import me.juliana.hellomeds.data.repository.StockTrackingRepository
 import me.juliana.hellomeds.data.service.MedicationDataClearer
+import me.juliana.hellomeds.data.service.CycleTransitionPlanner
 import me.juliana.hellomeds.data.service.ScheduleProjector
 import me.juliana.hellomeds.data.preferences.ReliabilityPreferences
 import me.juliana.hellomeds.data.service.StockPredictionEngine
@@ -111,6 +112,7 @@ val dataModule = module {
         )
     }
     single { StockPredictionEngine() }
+    single { CycleTransitionPlanner(get(), get()) }
     // Reliability surfacing combines missed doses with platform-specific flags.
     single { MissedDoseDetector(get(), get(), get(), get(), get(), get()) }
     single { ReliabilityStateProvider(get(), get()) }

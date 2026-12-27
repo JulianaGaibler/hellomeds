@@ -67,6 +67,9 @@ class AlarmReconcilerTest {
     @RelaxedMockK
     private lateinit var missedDoseProcessor: MissedDoseProcessor
 
+    @RelaxedMockK
+    private lateinit var cycleNotifier: CycleNotifier
+
     private lateinit var reconciler: AlarmReconciler
 
     private val fixedNow = 1_000_000_000_000L
@@ -94,6 +97,8 @@ class AlarmReconcilerTest {
         } returns flowOf(me.juliana.hellomeds.data.model.enums.LockScreenVisibility.SHOW_WITH_NAMES)
         every { notificationPrefs.nonDismissableReminders } returns flowOf(false)
 
+        coEvery { cycleNotifier.nextTransitionAfter(any()) } returns null
+
         reconciler = AlarmReconciler(
             context,
             projector,
@@ -106,6 +111,7 @@ class AlarmReconcilerTest {
             timeProvider,
             reliabilityPrefs,
             missedDoseProcessor,
+            cycleNotifier,
         )
     }
 
@@ -181,6 +187,18 @@ class AlarmReconcilerTest {
 
         // Past-due session times must be visible so reconcile() triggers immediate catch-up
         assertEquals(pastFollowUp, result)
+    }
+
+    @Test
+    fun `returns cycle transition when it is soonest`() = runTest {
+        val transitionTime = fixedNow + 300_000L
+        coEvery { projector.findNextPendingEvent(fixedNow) } returns
+            createProjectedEvent(scheduledTime = fixedNow + 3_600_000L)
+        coEvery { cycleNotifier.nextTransitionAfter(fixedNow) } returns transitionTime
+
+        val result = reconciler.computeNextWakeupTime(fixedNow)
+
+        assertEquals(transitionTime, result)
     }
 
     // --- reconcile ---

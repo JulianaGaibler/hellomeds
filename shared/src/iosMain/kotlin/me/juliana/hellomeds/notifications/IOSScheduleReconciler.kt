@@ -112,6 +112,7 @@ class IOSScheduleReconciler(
     private val notificationPrefs: NotificationPreferences,
     private val sessionManager: IOSNotificationSessionManager,
     private val reliabilityPrefs: ReliabilityPreferences,
+    private val cycleNotifier: IOSCycleNotifier,
     private val clock: Clock = Clock.System,
 ) : ScheduleReconciler {
 
@@ -159,6 +160,10 @@ class IOSScheduleReconciler(
     }
 
     override suspend fun reconcile() = reconcileMutex.withLock {
+        // Runs first because every early return below must still update the cycle notices
+        val cycleCount = cycleNotifier.reschedule(clock.now().toEpochMilliseconds())
+        val eventCeiling = MAX_EVENT_NOTIFICATIONS - cycleCount
+
         // Check if notifications are enabled in user preferences
         val enabled = notificationPrefs.notificationsEnabled.first()
         if (!enabled) {
@@ -215,20 +220,20 @@ class IOSScheduleReconciler(
         val timeSlots = groupByTimeSlot(pendingEvents)
 
         // Step 3a: Detect budget exhaustion. iOS hard-caps at 64 pending local
-        // notifications. We schedule up to MAX_EVENT_NOTIFICATIONS (= 55) event
-        // slots and reserve SNOOZE_RESERVED_SLOTS (= 5) for runtime snooze adds.
+        // notifications. We schedule up to eventCeiling event slots (55 less the queued
+        // cycle notices) and reserve SNOOZE_RESERVED_SLOTS (= 5) for runtime snooze adds.
         // When projected slot count exceeds the event ceiling, the user has more
         // reminders than we can pre-schedule — surface a recovery banner via
         // ReliabilityPreferences so the UI nudges them to open the app regularly.
         // Only the core 7-day window counts because the extended horizon is best-effort filler.
         val coreSlotCount = timeSlots.keys.count { it <= coreWindowEnd }
-        val budgetExhausted = coreSlotCount > MAX_EVENT_NOTIFICATIONS
+        val budgetExhausted = coreSlotCount > eventCeiling
         reliabilityPrefs.setIosNotificationBudgetExhausted(budgetExhausted)
         if (budgetExhausted) {
             AppLogger.w(
                 TAG,
                 "Notification budget exhausted: $coreSlotCount slots in 7 days, " +
-                    "$MAX_EVENT_NOTIFICATIONS schedulable. Surfacing recovery banner.",
+                    "$eventCeiling schedulable. Surfacing recovery banner.",
             )
         }
 
@@ -259,10 +264,10 @@ class IOSScheduleReconciler(
         var lastQueuedSlot: Long? = null
 
         for ((slotTime, slotEvents) in timeSlots) {
-            if (scheduledCount >= MAX_EVENT_NOTIFICATIONS) {
+            if (scheduledCount >= eventCeiling) {
                 AppLogger.w(
                     TAG,
-                    "Reached event-notification ceiling ($MAX_EVENT_NOTIFICATIONS); " +
+                    "Reached event-notification ceiling ($eventCeiling); " +
                         "$SNOOZE_RESERVED_SLOTS slots reserved for runtime snoozes",
                 )
                 break
@@ -298,7 +303,7 @@ class IOSScheduleReconciler(
                 if (followUpConfig != null && slotTime <= followUpWindowEnd) {
                     val maxToSchedule = minOf(
                         followUpConfig.maxFollowUps,
-                        MAX_EVENT_NOTIFICATIONS - scheduledCount,
+                        eventCeiling - scheduledCount,
                     )
                     for (i in 1..maxToSchedule) {
                         val followUpTime = slotTime + (i * followUpConfig.intervalMs)
@@ -316,7 +321,7 @@ class IOSScheduleReconciler(
                         scheduledCount++
                         followUpCount++
 
-                        if (scheduledCount >= MAX_EVENT_NOTIFICATIONS) break
+                        if (scheduledCount >= eventCeiling) break
                     }
                 }
             } else {
@@ -334,7 +339,7 @@ class IOSScheduleReconciler(
                 if (followUpConfig != null && slotTime <= followUpWindowEnd) {
                     val maxToSchedule = minOf(
                         followUpConfig.maxFollowUps,
-                        MAX_EVENT_NOTIFICATIONS - scheduledCount,
+                        eventCeiling - scheduledCount,
                     )
                     for (i in 1..maxToSchedule) {
                         val followUpTime = slotTime + (i * followUpConfig.intervalMs)
@@ -352,7 +357,7 @@ class IOSScheduleReconciler(
                         scheduledCount++
                         followUpCount++
 
-                        if (scheduledCount >= MAX_EVENT_NOTIFICATIONS) break
+                        if (scheduledCount >= eventCeiling) break
                     }
                 }
             }
@@ -414,10 +419,10 @@ class IOSScheduleReconciler(
         )
 
         // Budget verification — log if event scheduling consumed >90% of its allocation.
-        if (scheduledCount > (MAX_EVENT_NOTIFICATIONS * 9) / 10) {
+        if (scheduledCount > (eventCeiling * 9) / 10) {
             AppLogger.w(
                 TAG,
-                "Event-notification budget tight: $scheduledCount of $MAX_EVENT_NOTIFICATIONS used " +
+                "Event-notification budget tight: $scheduledCount of $eventCeiling used " +
                     "(snooze reserve: $SNOOZE_RESERVED_SLOTS)",
             )
         }

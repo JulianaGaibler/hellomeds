@@ -30,6 +30,8 @@ class NotificationPreferences(private val dataStore: DataStore<Preferences>) {
             booleanPreferencesKey("has_seen_critical_channel_dialog")
         private val HAS_SEEN_REMINDER_TYPE_HINT =
             booleanPreferencesKey("has_seen_reminder_type_hint")
+        private val CYCLE_NOTIFICATIONS_ENABLED = booleanPreferencesKey("cycle_notifications_enabled")
+        private val LAST_CYCLE_NOTICE_AT = longPreferencesKey("last_cycle_notice_at")
     }
 
     // Flows for reading preferences
@@ -73,7 +75,28 @@ class NotificationPreferences(private val dataStore: DataStore<Preferences>) {
         preferences[LAST_SCHEDULING_TIMESTAMP] ?: 0L
     }
 
+    val cycleNotificationsEnabled: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[CYCLE_NOTIFICATIONS_ENABLED] ?: true
+    }
+
+    /** Cycle notices due up to this time have been handled (Android only). */
+    val lastCycleNoticeAt: Flow<Long> = dataStore.data.map { preferences ->
+        preferences[LAST_CYCLE_NOTICE_AT] ?: 0L
+    }
+
     // Setter methods
+    suspend fun setCycleNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[CYCLE_NOTIFICATIONS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setLastCycleNoticeAt(timestamp: Long) {
+        dataStore.edit { preferences ->
+            preferences[LAST_CYCLE_NOTICE_AT] = timestamp
+        }
+    }
+
     suspend fun setNotificationsEnabled(enabled: Boolean) {
         dataStore.edit { preferences ->
             preferences[NOTIFICATIONS_ENABLED] = enabled

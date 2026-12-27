@@ -22,6 +22,7 @@ package me.juliana.hellomeds.notifications
  * - Medication IDs:  [3_000_000, 4_000_000)
  * - Escalated IDs:   [4_000_000, 5_000_000)
  * - Alarm Esc. IDs:  [5_000_000, 6_000_000)
+ * - Cycle IDs:       [6_000_000, 7_000_000)
  */
 object NotificationIdGenerator {
 
@@ -127,10 +128,14 @@ object NotificationIdGenerator {
     private const val MEDICATION_NOTIF_OFFSET = 3_000_000
     private const val ESCALATED_NOTIF_OFFSET = 4_000_000
     private const val ALARM_ESCALATED_NOTIF_OFFSET = 5_000_000
+    private const val CYCLE_ID_OFFSET = 6_000_000
     private const val SESSION_ID_CEILING = 1_000_000
     private const val MEDICATION_NOTIF_CEILING = 1_000_000
     private const val ESCALATED_NOTIF_CEILING = 1_000_000
     private const val ALARM_ESCALATED_NOTIF_CEILING = 1_000_000
+
+    /** One cycle notice per medication, so a newer one replaces the older one. */
+    fun generateCycleNotificationId(medicationId: Int): Int = CYCLE_ID_OFFSET + medicationId
 
     /**
      * Generates a stable notification ID for low stock alerts.

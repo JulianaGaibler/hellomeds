@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import me.juliana.hellomeds.data.interfaces.ScheduleReconciler
 import me.juliana.hellomeds.data.model.enums.LockScreenVisibility
 import me.juliana.hellomeds.data.model.enums.NotificationGroupingMode
 import me.juliana.hellomeds.data.preferences.NotificationPreferences
@@ -46,6 +47,8 @@ import me.juliana.hellomeds.shared.settings_notification_channel_normal
 import me.juliana.hellomeds.shared.settings_notification_channel_normal_description
 import me.juliana.hellomeds.shared.settings_notification_channels
 import me.juliana.hellomeds.shared.settings_notification_channels_description
+import me.juliana.hellomeds.shared.settings_notification_cycle
+import me.juliana.hellomeds.shared.settings_notification_cycle_description
 import me.juliana.hellomeds.shared.settings_notification_discreet_toggle
 import me.juliana.hellomeds.shared.settings_notification_discreet_toggle_description
 import me.juliana.hellomeds.shared.settings_notification_grouping
@@ -89,11 +92,13 @@ fun NotificationSettingsScreen(onNavigateBack: () -> Unit) {
     val context = platformContext()
     val scope = rememberCoroutineScope()
     val prefs = koinInject<NotificationPreferences>()
+    val reconciler = koinInject<ScheduleReconciler>()
 
     val groupingMode by prefs.groupingMode.collectAsStateWithLifecycle(NotificationGroupingMode.COMBINED)
     val lockScreenVisibility by prefs.lockScreenVisibility.collectAsStateWithLifecycle(
         LockScreenVisibility.SHOW_WITH_NAMES,
     )
+    val cycleNotificationsEnabled by prefs.cycleNotificationsEnabled.collectAsStateWithLifecycle(true)
     val snoozeInterval by prefs.snoozeIntervalMinutes.collectAsStateWithLifecycle(10)
     val nonDismissableReminders by prefs.nonDismissableReminders.collectAsStateWithLifecycle(false)
     val showNonDismissableToggle = PlatformCapabilities.supportsNonDismissableNotifications()
@@ -148,7 +153,7 @@ fun NotificationSettingsScreen(onNavigateBack: () -> Unit) {
             }
             item {
                 SmartList {
-                    val behaviorItemCount = if (showNonDismissableToggle) 2 else 1
+                    val behaviorItemCount = if (showNonDismissableToggle) 3 else 2
                     SmartListSwitchItem(
                         label = stringResource(Res.string.settings_notification_grouping),
                         checked = groupingMode == NotificationGroupingMode.GROUPED,
@@ -179,6 +184,21 @@ fun NotificationSettingsScreen(onNavigateBack: () -> Unit) {
                             ),
                         )
                     }
+                    SmartListSwitchItem(
+                        label = stringResource(Res.string.settings_notification_cycle),
+                        checked = cycleNotificationsEnabled,
+                        onCheckedChange = { enabled ->
+                            scope.launch {
+                                prefs.setCycleNotificationsEnabled(enabled)
+                                reconciler.reconcile()
+                            }
+                        },
+                        shapes = smartListSegmentedShapes(
+                            index = behaviorItemCount - 1,
+                            count = behaviorItemCount,
+                        ),
+                        supportingText = stringResource(Res.string.settings_notification_cycle_description),
+                    )
                 }
             }
 

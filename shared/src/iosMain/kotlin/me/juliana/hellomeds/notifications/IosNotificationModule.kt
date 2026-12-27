@@ -31,8 +31,10 @@ class NotificationHandlerHolder(val delegate: IOSNotificationDelegate)
 fun createIosNotificationModule() = module {
     single { IOSNotificationSessionManager(get()) }
 
+    single { IOSCycleNotifier(get(), get(), get()) }
+
     single<ScheduleReconciler> {
-        IOSScheduleReconciler(get(), get(), get(), get(), get(), get())
+        IOSScheduleReconciler(get(), get(), get(), get(), get(), get(), get())
     }
 
     // Real iOS implementations of LowStockChecker / DepletionChecker. These

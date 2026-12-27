@@ -20,6 +20,14 @@ const val NOTIFICATION_ID_PREFIX = "med_"
 const val NOTIFICATION_TYPE_MEDICATION_REMINDER = "medication_reminder"
 const val NOTIFICATION_TYPE_LOW_STOCK = "low_stock"
 const val NOTIFICATION_TYPE_DEPLETION_REMINDER = "depletion_reminder"
+const val NOTIFICATION_TYPE_CYCLE = "cycle"
+
+/** Not under [NOTIFICATION_ID_PREFIX], so a reconcile keeps delivered cycle notices. */
+const val CYCLE_NOTIFICATION_ID_PREFIX = "hellomeds_cycle_"
+const val CYCLE_THREAD_IDENTIFIER = "hellomeds_cycle"
+
+/** Cycle notices queued ahead. They come out of [MAX_EVENT_NOTIFICATIONS]. */
+const val MAX_CYCLE_NOTIFICATIONS = 4
 
 /** Stable identifier prefixes for stock-related notifications — `<prefix><medicationId>`. */
 const val LOW_STOCK_NOTIFICATION_ID_PREFIX = "hellomeds_low_stock_"

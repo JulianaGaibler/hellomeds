@@ -1244,4 +1244,14 @@
 	<string name="recovered_restore_latest">Sicherung vom %1$s wiederherstellen</string>
 	<string name="recovered_choose_file">Sicherungsdatei auswählen</string>
 	<string name="recovered_start_fresh">Neu beginnen</string>
+	<string name="settings_notification_cycle">Zyklusbenachrichtigungen</string>
+	<string name="settings_notification_cycle_description">Um 9:00 Uhr benachrichtigen, wenn ein Medikamentenzyklus oder seine Pause beginnt.</string>
+	<string name="notification_channel_cycle_name">Zyklushinweise</string>
+	<string name="notification_channel_cycle_description">Beginn und Ende von Medikamentenzyklen</string>
+	<string name="cycle_start_notification_title">Neuer Zyklus: %1$s</string>
+	<string name="cycle_start_notification_title_discreet">Heute beginnt ein neuer Zyklus</string>
+	<string name="cycle_start_notification_text">Heute beginnen die Einnahmetage.</string>
+	<string name="cycle_end_notification_title">Pause beginnt: %1$s</string>
+	<string name="cycle_end_notification_title_discreet">Heute beginnt die Pause</string>
+	<string name="cycle_end_notification_text">Die Einnahmetage sind vorbei. Heute beginnt die Pause.</string>
 </resources>

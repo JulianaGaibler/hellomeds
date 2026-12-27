@@ -54,6 +54,7 @@ class AlarmReconciler(
     private val timeProvider: TimeProvider,
     private val reliabilityPrefs: ReliabilityPreferences,
     private val missedDoseProcessor: MissedDoseProcessor,
+    private val cycleNotifier: CycleNotifier,
 ) : ScheduleReconciler {
 
     companion object {
@@ -96,6 +97,8 @@ class AlarmReconciler(
         // Clean up notifications for events that have been completed (e.g., logged in-app).
         // This must run before alarm computation so stale sessions don't influence the next wakeup.
         cleanupCompletedSessions()
+
+        cycleNotifier.postDue(now)
 
         if (!notificationPrefs.notificationsEnabled.first()) {
             AppLogger.d(TAG, "Notifications disabled, cancelling alarm")
@@ -148,13 +151,15 @@ class AlarmReconciler(
         val nextSessionTime = allSessionTimes.minOrNull()
 
         val pastDueCount = allSessionTimes.count { it <= now }
-        val result = listOfNotNull(nextEventTime, nextSessionTime).minOrNull()
+        val nextCycleTime = cycleNotifier.nextTransitionAfter(now)
+        val result = listOfNotNull(nextEventTime, nextSessionTime, nextCycleTime).minOrNull()
 
         AppLogger.d(
             TAG,
             "computeNextWakeup: nextEvent=$nextEventTime (${deltaMin(nextEventTime, now)}), " +
                 "sessions=${allSessionTimes.size} ($pastDueCount past-due), " +
-                "nextSession=$nextSessionTime (${deltaMin(nextSessionTime, now)}), result=$result",
+                "nextSession=$nextSessionTime (${deltaMin(nextSessionTime, now)}), " +
+                "nextCycle=$nextCycleTime, result=$result",
         )
         return result
     }
@@ -360,6 +365,7 @@ class AlarmReconciler(
             nextWakeup == null -> "NONE"
             nextWakeup == nextFollowUpTime -> "FOLLOW_UP"
             nextWakeup == nextSnoozeTime -> "SNOOZE"
+            nextWakeup == cycleNotifier.nextTransitionAfter(now) -> "CYCLE"
             else -> "SCHEDULED_EVENT"
         }
 

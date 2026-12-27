@@ -13,6 +13,8 @@ import me.juliana.hellomeds.shared.notification_channel_alarm_description
 import me.juliana.hellomeds.shared.notification_channel_alarm_name
 import me.juliana.hellomeds.shared.notification_channel_critical_description
 import me.juliana.hellomeds.shared.notification_channel_critical_name
+import me.juliana.hellomeds.shared.notification_channel_cycle_description
+import me.juliana.hellomeds.shared.notification_channel_cycle_name
 import me.juliana.hellomeds.shared.notification_channel_depletion_description
 import me.juliana.hellomeds.shared.notification_channel_depletion_name
 import me.juliana.hellomeds.shared.notification_channel_normal_description
@@ -27,6 +29,7 @@ object NotificationChannels {
     const val ALARM_CHANNEL_ID = "medication_alarm"
     const val STOCK_ALERTS_CHANNEL_ID = "stock_alerts"
     const val DEPLETION_REMINDERS_CHANNEL_ID = "depletion_reminders"
+    const val CYCLE_CHANNEL_ID = "cycle_updates"
 
     suspend fun createChannels(context: Context) {
         val notificationManager = context.getSystemService(NotificationManager::class.java)
@@ -41,6 +44,14 @@ object NotificationChannels {
         val stockAlertsDescription = getString(Res.string.notification_channel_stock_alerts_description)
         val depletionName = getString(Res.string.notification_channel_depletion_name)
         val depletionDescription = getString(Res.string.notification_channel_depletion_description)
+
+        val cycleChannel = NotificationChannel(
+            CYCLE_CHANNEL_ID,
+            getString(Res.string.notification_channel_cycle_name),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = getString(Res.string.notification_channel_cycle_description)
+        }
 
         // Normal priority channel
         val normalChannel = NotificationChannel(
@@ -119,6 +130,7 @@ object NotificationChannels {
                 alarmChannel,
                 stockAlertsChannel,
                 depletionRemindersChannel,
+                cycleChannel,
             ),
         )
     }

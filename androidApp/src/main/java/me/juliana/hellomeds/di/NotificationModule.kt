@@ -7,6 +7,7 @@ import me.juliana.hellomeds.data.interfaces.DepletionChecker
 import me.juliana.hellomeds.data.interfaces.LowStockChecker
 import me.juliana.hellomeds.data.interfaces.ScheduleReconciler
 import me.juliana.hellomeds.notifications.AlarmReconciler
+import me.juliana.hellomeds.notifications.CycleNotifier
 import me.juliana.hellomeds.notifications.DepletionReminderNotifier
 import me.juliana.hellomeds.notifications.LowStockNotifier
 import me.juliana.hellomeds.notifications.MissedDoseProcessor
@@ -27,10 +28,11 @@ val notificationModule = module {
     single {
         MissedDoseProcessor(get(), get(), get(), get(), get(), get(), get(), get())
     }
+    single { CycleNotifier(get(), get(), get(), get(), get()) }
     // AlarmReconciler: 8 collaborators + timeProvider + reliabilityPrefs + missedDoseProcessor
     single {
         AlarmReconciler(
-            get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
         )
     }
     single<ScheduleReconciler> { get<AlarmReconciler>() }

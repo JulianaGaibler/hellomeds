@@ -1300,4 +1300,14 @@
     <string name="recovered_restore_latest">Restore backup from %1$s</string>
     <string name="recovered_choose_file">Choose a backup file</string>
     <string name="recovered_start_fresh">Start fresh</string>
+    <string name="settings_notification_cycle">Cycle notifications</string>
+    <string name="settings_notification_cycle_description">Get notified at 9:00 when a medication cycle or its break starts.</string>
+    <string name="notification_channel_cycle_name">Cycle updates</string>
+    <string name="notification_channel_cycle_description">Start and end of medication cycles</string>
+    <string name="cycle_start_notification_title">New cycle: %1$s</string>
+    <string name="cycle_start_notification_title_discreet">New cycle starts today</string>
+    <string name="cycle_start_notification_text">Your active days start today.</string>
+    <string name="cycle_end_notification_title">Break starts: %1$s</string>
+    <string name="cycle_end_notification_title_discreet">Break starts today</string>
+    <string name="cycle_end_notification_text">Your active days are over. The break starts today.</string>
 </resources>

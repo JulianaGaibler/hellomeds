@@ -14,8 +14,15 @@ import me.juliana.hellomeds.R
 import me.juliana.hellomeds.data.database.entities.Medication
 import me.juliana.hellomeds.data.util.AppLogger
 import me.juliana.hellomeds.data.model.ProjectedEvent
+import me.juliana.hellomeds.data.service.CycleTransitionType
 import me.juliana.hellomeds.data.model.enums.LockScreenVisibility
 import me.juliana.hellomeds.shared.Res
+import me.juliana.hellomeds.shared.cycle_end_notification_text
+import me.juliana.hellomeds.shared.cycle_end_notification_title
+import me.juliana.hellomeds.shared.cycle_end_notification_title_discreet
+import me.juliana.hellomeds.shared.cycle_start_notification_text
+import me.juliana.hellomeds.shared.cycle_start_notification_title
+import me.juliana.hellomeds.shared.cycle_start_notification_title_discreet
 import me.juliana.hellomeds.shared.depletion_notification_action_mark_depleted
 import me.juliana.hellomeds.shared.depletion_notification_text
 import me.juliana.hellomeds.shared.depletion_notification_title
@@ -558,6 +565,58 @@ class NotificationBuilder(private val context: Context) {
         builder.setContentIntent(createStockDetailIntent(medication.id))
 
         return builder.build()
+    }
+
+    // --- Cycle notification ---
+
+    fun buildCycleNotification(
+        medication: Medication,
+        type: CycleTransitionType,
+        notificationId: Int,
+        discreet: Boolean,
+        lockScreenVisibility: LockScreenVisibility,
+    ): Notification {
+        val name = medication.displayName ?: medication.name
+        val isStart = type == CycleTransitionType.START
+        val title = runBlocking {
+            when {
+                isStart && discreet -> getString(Res.string.cycle_start_notification_title_discreet)
+                isStart -> getString(Res.string.cycle_start_notification_title, name)
+                discreet -> getString(Res.string.cycle_end_notification_title_discreet)
+                else -> getString(Res.string.cycle_end_notification_title, name)
+            }
+        }
+        val text = runBlocking {
+            getString(
+                if (isStart) {
+                    Res.string.cycle_start_notification_text
+                } else {
+                    Res.string.cycle_end_notification_text
+                },
+            )
+        }
+        val visibility = when (lockScreenVisibility) {
+            LockScreenVisibility.SHOW_WITH_NAMES -> NotificationCompat.VISIBILITY_PUBLIC
+            LockScreenVisibility.SHOW_WITHOUT_NAMES -> NotificationCompat.VISIBILITY_PRIVATE
+            LockScreenVisibility.HIDE -> NotificationCompat.VISIBILITY_SECRET
+        }
+        val openApp = PendingIntent.getActivity(
+            context,
+            notificationId,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        return NotificationCompat.Builder(context, NotificationChannels.CYCLE_CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSmallIcon(R.drawable.notification_logo_24dp)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(visibility)
+            .setContentIntent(openApp)
+            .setAutoCancel(true)
+            .build()
     }
 
     // --- Depletion reminder notification ---
