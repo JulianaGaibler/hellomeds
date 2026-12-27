@@ -168,6 +168,7 @@ class TestScreenshotRunner : AndroidJUnitRunner() {
                         medicationId = event.medicationId,
                         scheduleId = scheduleId,
                         scheduledTime = scheduledMs,
+                        doseDate = event.doseDate,
                         takenTime = scheduledMs,
                         scheduledDose = event.dose,
                         actualDose = event.dose,

@@ -23,6 +23,7 @@ import me.juliana.hellomeds.data.model.enums.MedicationType
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -271,6 +272,7 @@ class BackupImportServiceTest {
         val analysis = service.analyzeImport(backup(version = 999))
 
         assertTrue(analysis.warnings.any { it is ImportWarning.NewerVersion })
+        assertFailsWith<IllegalArgumentException> { service.executeImport(backup(version = 999), emptyMap()) }
     }
 
     @Test

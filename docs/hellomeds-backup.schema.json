@@ -16,7 +16,7 @@
     "version": {
       "type": "integer",
       "minimum": 1,
-      "description": "Backup format version. Importers should warn on unknown versions but still attempt import. Current: 1."
+      "description": "Backup format version. Current: 2. The app refuses to import a newer version."
     },
     "appVersion": {
       "type": "string",
@@ -366,6 +366,22 @@
             "$ref": "#/$defs/stockAdjustment"
           },
           "description": "Stock adjustment ledger. Tracks refills, intakes, and manual corrections. Optional — included when history is included."
+        },
+        "unloggedHistory": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/historyEntry"
+          },
+          "description": "Doses the user undid. They are not logged and are never recorded automatically. Kept apart from history so that version 1 importers do not read them as taken."
+        },
+        "deletedSchedules": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/schedule"
+          },
+          "description": "Deleted schedules that past days still show. Kept apart from schedules so that version 1 importers do not revive them."
         }
       }
     },
@@ -532,6 +548,48 @@
           "format": "date-time",
           "default": null,
           "description": "ISO-8601 timestamp of when this schedule was created."
+        },
+        "fromDate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date",
+          "default": null,
+          "description": "First date the current definition applies to. Null means it is unbounded."
+        },
+        "floor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "Nothing before this is recorded automatically. Local date-time without a zone, for example 2026-03-10T08:00."
+        },
+        "autoFrom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "The current definition records no dose automatically before this. Local date-time without a zone, for example 2026-03-10T08:00."
+        },
+        "legacyUntil": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date",
+          "default": null,
+          "description": "Doses before this date also match records by their old scheduled time."
+        },
+        "revisions": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/scheduleRevision"
+          },
+          "description": "Superseded definitions of this schedule. Their date ranges do not overlap."
         }
       }
     },
@@ -586,9 +644,11 @@
           "enum": [
             "TAKEN",
             "SKIPPED",
-            "AUTO_SKIPPED"
+            "AUTO_SKIPPED",
+            "AUTO_TAKEN",
+            "UNLOGGED"
           ],
-          "description": "TAKEN: user confirmed they took the dose. SKIPPED: user explicitly skipped. AUTO_SKIPPED: the app automatically marked as missed after the catch-up window expired."
+          "description": "TAKEN or SKIPPED: the user's answer. AUTO_TAKEN or AUTO_SKIPPED: recorded by the app. UNLOGGED: undone, only in unloggedHistory."
         },
         "notes": {
           "type": [
@@ -606,6 +666,15 @@
           "format": "date-time",
           "default": null,
           "description": "ISO-8601 timestamp of when this record was created in the database."
+        },
+        "doseDate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date",
+          "default": null,
+          "description": "The date of the scheduled dose this entry answers. With the schedule it identifies the dose."
         }
       }
     },
@@ -648,6 +717,160 @@
           ],
           "default": null,
           "description": "User notes about this adjustment (e.g., 'picked up prescription'). May contain personal information."
+        }
+      }
+    },
+    "scheduleRevision": {
+      "type": "object",
+      "required": [
+        "fromDate",
+        "untilDate",
+        "startDate"
+      ],
+      "description": "A schedule and medication setting as they were during a past date range.",
+      "properties": {
+        "fromDate": {
+          "type": "string",
+          "format": "date",
+          "description": "First date this definition applied to."
+        },
+        "untilDate": {
+          "type": "string",
+          "format": "date",
+          "description": "First date it no longer applied to."
+        },
+        "dose": {
+          "type": "number",
+          "default": 1.0,
+          "description": "Number of doses to take at each scheduled time (e.g., 2 for 'take 2 tablets')."
+        },
+        "startDate": {
+          "type": "string",
+          "format": "date",
+          "description": "ISO-8601 date (YYYY-MM-DD) when this schedule becomes active. Events are not generated before this date."
+        },
+        "endDate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date",
+          "default": null,
+          "description": "ISO-8601 date when this schedule expires. Null means the schedule runs indefinitely. Past end dates effectively archive the schedule."
+        },
+        "timeOfDay": {
+          "type": "string",
+          "description": "Time of day in HH:mm format (24-hour clock). The notification fires at this local time."
+        },
+        "frequencyType": {
+          "type": "string",
+          "default": "INTERVAL",
+          "enum": [
+            "INTERVAL",
+            "DAYS_OF_WEEK"
+          ],
+          "description": "INTERVAL: repeat every N days (e.g., daily, every 2 days). DAYS_OF_WEEK: repeat on specific weekdays."
+        },
+        "frequencyValue": {
+          "type": "integer",
+          "default": 1,
+          "description": "For INTERVAL: the number of days between doses (1 = daily, 2 = every other day). Ignored for DAYS_OF_WEEK."
+        },
+        "daysOfWeek": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "Comma-separated day names (e.g., 'MON,WED,FRI') when frequencyType is DAYS_OF_WEEK. Null for INTERVAL schedules."
+        },
+        "isArchived": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether the user has manually archived this schedule. Archived schedules stop generating events but are retained for history."
+        },
+        "originTimeZone": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "IANA timezone ID (e.g., 'America/New_York') where this schedule was created. Used when the medication's timeZoneMode is FIXED to anchor reminder times. Null for LOCAL mode schedules."
+        },
+        "autoFrom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "The current definition records no dose automatically before this. Local date-time without a zone, for example 2026-03-10T08:00."
+        },
+        "cycleType": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "enum": [
+            null,
+            "NONE",
+            "CYCLIC"
+          ],
+          "description": "NONE (default): standard medication with no cycle. CYCLIC: medication follows an active/break day pattern (e.g., birth control blister packs). When CYCLIC, the schedule projector masks events on break days."
+        },
+        "cycleDaysActive": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null,
+          "description": "Number of active days per cycle (e.g., 21 for a 21/7 cycle). Must be > 0 when cycleType is CYCLIC. Null when not cyclic."
+        },
+        "cycleDaysBreak": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null,
+          "description": "Number of break/off days per cycle (e.g., 7 for a 21/7 cycle). Must be >= 0 when cycleType is CYCLIC. Null when not cyclic."
+        },
+        "cycleHasPlacebos": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": false,
+          "description": "Whether break days include placebo pills. When true, reminders still appear on break days but are marked as placebo. When false, break day events are suppressed entirely."
+        },
+        "cycleStartDate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date",
+          "default": null,
+          "description": "ISO-8601 date (YYYY-MM-DD) anchoring the cycle. Day 0 of each cycle aligns to this date. The cycle advances by one calendar day regardless of missed doses or schedule frequency."
+        },
+        "timeZoneMode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "enum": [
+            null,
+            "LOCAL",
+            "FIXED"
+          ],
+          "description": "LOCAL (default): schedule times adjust to the user's current timezone when traveling. FIXED: schedule times are anchored to the origin timezone — recommended for birth control or antibiotics where exact intervals matter."
+        },
+        "anchorTimeZone": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "IANA timezone ID used when timeZoneMode is FIXED."
         }
       }
     }

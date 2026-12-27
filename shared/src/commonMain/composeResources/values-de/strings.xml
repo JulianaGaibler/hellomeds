@@ -1140,7 +1140,8 @@
     <string name="auto_backup_passphrase_mismatch">Passwörter stimmen nicht überein</string>
 
 	<!-- Import warnings -->
-	<string name="import_warning_newer_version">Diese Sicherung wurde mit einer neueren Version von HelloMeds erstellt. Einige Daten werden möglicherweise nicht korrekt importiert.</string>
+	<string name="import_warning_newer_version">Diese Sicherung wurde mit einer neueren Version von HelloMeds erstellt. Aktualisiere die App, um sie wiederherzustellen.</string>
+	<string name="import_no_backfill_note">Ältere, nicht erfasste Einnahmen werden nach dem Import nicht automatisch erfasst.</string>
 	<string name="import_warning_unknown_med_type">Unbekannter Medikamententyp '%1$s', es wird Tablette verwendet</string>
 	<string name="import_warning_unknown_strength_unit">Unbekannte Stärkeeinheit '%1$s', wird gelöscht</string>
 	<string name="import_warning_invalid_schedule_time">Zeitplan %1$d: ungültige Uhrzeit '%2$s', er wird übersprungen</string>

@@ -91,6 +91,7 @@ import me.juliana.hellomeds.shared.backup_select_file
 import me.juliana.hellomeds.shared.backup_try_again
 import me.juliana.hellomeds.shared.backup_wrong_passphrase
 import me.juliana.hellomeds.shared.import_warning_label_not_found
+import me.juliana.hellomeds.shared.import_no_backfill_note
 import me.juliana.hellomeds.shared.import_warning_newer_version
 import me.juliana.hellomeds.shared.import_warning_unknown_container
 import me.juliana.hellomeds.shared.import_warning_invalid_schedule_time
@@ -378,9 +379,18 @@ private fun PreviewPhase(
         }
 
         item {
+            Text(
+                text = stringResource(Res.string.import_no_backfill_note),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.settingsContentPadding(),
+            )
+        }
+
+        item {
             Button(
                 onClick = onImport,
-                enabled = importableMeds > 0,
+                enabled = importableMeds > 0 && ImportWarning.NewerVersion !in analysis.warnings,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp),

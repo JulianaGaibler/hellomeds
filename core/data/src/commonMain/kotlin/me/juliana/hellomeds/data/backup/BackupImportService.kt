@@ -175,6 +175,7 @@ class BackupImportService(
 
     suspend fun executeImport(backup: BackupData, decisions: Map<Int, ImportDecision>): ImportResult =
         withContext(NonCancellable) {
+            require(backup.version <= BackupExportService.CURRENT_VERSION) { "Backup is from a newer version" }
             // One transaction, so a failure or a closed screen never leaves a half imported medication.
             val result = transactionRunner.run { importAll(backup, decisions) }
             reconciler.reconcile()
