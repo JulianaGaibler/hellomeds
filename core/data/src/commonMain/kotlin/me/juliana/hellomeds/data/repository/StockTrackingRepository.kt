@@ -71,7 +71,6 @@ class StockTrackingRepository(
             type = StockAdjustmentType.REFILL,
             notes = notes,
         )
-        medicationDao.updateDepletionAlertSent(medicationId, false)
         // A refill of nothing starts a new container.
         if (containers && reader.level(it).total <= entered) {
             medicationDao.update(it.copy(containerStartedAt = now()))
@@ -216,7 +215,7 @@ class StockTrackingRepository(
 
     suspend fun updateLowStockThreshold(medicationId: Int, threshold: Double?) {
         val medication = medicationDao.getByIdSync(medicationId) ?: return
-        medicationDao.update(medication.copy(lowStockThreshold = threshold, lowStockAlertSent = false))
+        medicationDao.update(medication.copy(lowStockThreshold = threshold))
         alerts.reconcile()
     }
 
@@ -348,7 +347,6 @@ class StockTrackingRepository(
         insert(medication, quantity, type, notes, stated, backdatedFrom)
         cover(medication.id, resetExempt = true)
         medicationDao.updateLastUserCountAt(medication.id, now())
-        medicationDao.updateDepletionAlertSent(medication.id, false)
     }
 
     /** A count the app derives when something else changes what the old numbers mean. */

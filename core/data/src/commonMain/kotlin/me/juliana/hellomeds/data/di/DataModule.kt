@@ -154,7 +154,7 @@ val dataModule = module {
     // Repositories (param counts match constructors)
     single { DoseRecorder(get()) }
     single { ScheduleEditor(get(), get(), get(), get(), get(), get(), get(), get()) }
-    single { MedicationRepository(get(), get(), get(), get(), get()) } // 5 params
+    single { MedicationRepository(get(), get(), get(), get(), get(), get()) } // 6 params
     single { ScheduleRepository(get(), get(), get()) }
     single {
         MedicationHistoryRepository(

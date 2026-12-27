@@ -40,6 +40,12 @@ class StockAlerts(
         }
     }
 
+    /** Removes the alerts of a medication that no longer exists. */
+    fun dismiss(medicationId: Int) {
+        presenter.dismissLowStock(medicationId)
+        presenter.dismissContainerEmpty(medicationId)
+    }
+
     private suspend fun reconcile(medication: Medication) {
         val tracked = medication.stockTrackingEnabled && !medication.isArchived
         if (tracked) reader.settlePendingStart(medication)

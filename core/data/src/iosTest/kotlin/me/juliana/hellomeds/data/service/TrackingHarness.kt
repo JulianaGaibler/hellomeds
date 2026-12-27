@@ -85,6 +85,7 @@ class TrackingHarness : TimeProvider, Clock {
             dose = dose,
             startDate = from.atStartOfDayIn(zone).toEpochMilliseconds(),
             timeOfDay = time,
+            createdAt = nowMs,
         )
         return editor.create(schedule).toInt()
     }

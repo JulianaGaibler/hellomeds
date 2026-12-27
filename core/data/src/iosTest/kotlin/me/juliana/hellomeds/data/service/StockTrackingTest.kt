@@ -3,6 +3,9 @@
 
 package me.juliana.hellomeds.data.service
 
+import me.juliana.hellomeds.data.backup.CountingReconciler
+import me.juliana.hellomeds.data.repository.MedicationRepository
+import me.juliana.hellomeds.data.model.enums.CycleType
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
@@ -224,5 +227,159 @@ class StockTrackingTest {
 
         // Two a day from 9 runs out with the fifth dose.
         assertEquals(day(5), app.stock.calculateStockStatus(app.tracked(med)).runOutDate)
+    }
+
+    @Test
+    fun theGraph_stepsThroughCountsAndEndsAtTheShownStock() = runTest {
+        val app = TrackingHarness()
+        app.travel(day(1), "00:00")
+        val med = app.medication()
+        app.daily(med, day(1))
+        app.enable(med, 30.0)
+        app.travel(day(1), "08:00")
+        app.log.markAsTaken(app.day(day(1)).single(), 1.0)
+        app.travel(day(3), "07:00")
+        app.stock.recordCorrection(med, 20.0)
+        app.travel(day(3), "08:00")
+        app.log.markAsTaken(app.day(day(3)).single(), 1.0)
+        app.travel(day(3), "09:00")
+        app.stock.recordRefill(med, 10.0)
+
+        val graph = StockMath.exactHistory(
+            app.stockEvents.getByMedicationIdSync(med),
+            app.history.getByMedicationIdSync(med),
+            app.nowMs,
+        )
+
+        assertEquals(listOf(30.0, 29.0, 20.0, 19.0, 29.0, 29.0), graph.map { it.level })
+        assertEquals(app.total(med), graph.last().level)
+    }
+
+    @Test
+    fun containers_recountOnACapacityChangeAndRemindByWhatWasLogged() = runTest {
+        val app = TrackingHarness()
+        app.travel(day(1), "00:00")
+        val med = app.medication()
+        app.daily(med, day(1), dose = 2.0)
+        app.enable(med, 3.0, TrackingPrecision.ESTIMATED, capacity = 4.0, reminder = true)
+
+        // Logged late, and counted from when it was taken.
+        app.travel(day(3), "12:00")
+        app.log.markAsTaken(app.day(day(2)).single(), 2.0)
+        app.log.markAsTaken(app.day(day(3)).single(), 2.0)
+        app.alerts.reconcile()
+        assertEquals(emptyList(), app.alerted, "Four units fit the container")
+        app.log.markAsTaken(app.day(day(1)).single(), 2.0)
+        app.alerts.reconcile()
+        assertEquals(listOf("empty 6"), app.alerted)
+
+        app.travel(day(3), "13:00")
+        app.stock.recordContainerDepleted(med)
+        assertEquals("empty gone", app.alerted.last())
+
+        // Smaller packs: the sealed ones hold less, and so does the open one.
+        val before = app.reader.level(app.tracked(med))
+        app.stock.updatePackagingQuantity(med, 2.0)
+        val after = app.reader.level(app.tracked(med))
+        assertEquals(before.sealed, after.sealed)
+        assertEquals(before.sealed * 2.0 + minOf(before.openRemaining!!, 2.0), after.doses)
+
+        val graph = StockMath.containerHistory(
+            app.stockEvents.getByMedicationIdSync(med),
+            2.0,
+            app.reader.uses(app.tracked(med), app.stockEvents.getByMedicationIdSync(med)),
+            app.nowMs,
+        )
+        assertEquals(after.doses, graph.last().level)
+    }
+
+    @Test
+    fun runOut_skipsCycleBreaks() = runTest {
+        val app = TrackingHarness()
+        app.travel(day(1), "00:00")
+        val med = app.medication(
+            createMedication(
+                cycleType = CycleType.CYCLIC,
+                cycleDaysActive = 2,
+                cycleDaysBreak = 2,
+                cycleStartDate = day(1),
+            ),
+        )
+        app.daily(med, day(1))
+        app.enable(med, 5.0)
+
+        // Taken on days 1, 2, 5, 6 and 9.
+        assertEquals(day(9), app.stock.calculateStockStatus(app.tracked(med)).runOutDate)
+    }
+
+    @Test
+    fun anAlertGoesAway_withItsThresholdOrItsMedication() = runTest {
+        val app = TrackingHarness()
+        app.travel(day(1), "00:00")
+        val med = app.medication()
+        app.enable(med, 3.0, threshold = 5.0)
+        app.stock.updateLowStockThreshold(med, null)
+        assertEquals(listOf("low 3", "low gone"), app.alerted)
+
+        app.stock.updateLowStockThreshold(med, 5.0)
+        app.alerted.clear()
+        val repository = MedicationRepository(
+            app.medications,
+            app.schedules,
+            app.transactions,
+            CountingReconciler(),
+            app.editor,
+            app.alerts,
+        )
+        repository.delete(app.tracked(med))
+        assertEquals(listOf("low gone", "empty gone"), app.alerted)
+    }
+
+    @Test
+    fun recreatingASchedule_doesNotDrainContainersTwice() = runTest {
+        val app = TrackingHarness()
+        app.travel(day(1), "00:00")
+        val med = app.medication()
+        val old = app.daily(med, day(1))
+        app.enable(med, 2.0, TrackingPrecision.ESTIMATED, capacity = 10.0)
+        app.travel(day(4), "00:00")
+        app.edit(old) { it.copy(isArchived = true, deletedAt = app.nowMs) }
+        app.daily(med, day(1))
+
+        app.travel(day(5), "12:00")
+        // Three days of the old schedule, then two of the new one.
+        assertEquals(15.0, app.reader.level(app.tracked(med)).doses)
+    }
+
+    @Test
+    fun clearingHistoryThenLoggingLate_takesOnlyTheNewDoseFromStock() = runTest {
+        val app = TrackingHarness()
+        app.travel(day(1), "00:00")
+        val med = app.medication()
+        app.daily(med, day(1))
+        app.enable(med, 30.0)
+        app.travel(day(2), "12:00")
+        app.log.markAsTaken(app.day(day(1)).single(), 1.0)
+        app.stock.recordRefill(med, 10.0)
+
+        val clearer = MedicationDataClearer(
+            app.medications,
+            app.schedules,
+            app.history,
+            app.stockEvents,
+            app.reader,
+            app.stock,
+            app.transactions,
+            app.resolver,
+            CountingReconciler(),
+            app,
+            { app.zone },
+        )
+        clearer.clear(med, clearHistory = true, clearStock = false, range = ClearRange.OLDER_THAN_24_HOURS)
+        assertEquals(39.0, app.total(med))
+        app.log.markAsTaken(app.day(day(2)).single(), 1.0)
+        assertEquals(38.0, app.total(med))
+        app.log.deleteHistoryRecord(app.day(day(2)).single())
+        assertEquals(39.0, app.total(med))
     }
 }

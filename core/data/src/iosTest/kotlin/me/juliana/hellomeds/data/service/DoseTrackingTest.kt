@@ -3,6 +3,7 @@
 
 package me.juliana.hellomeds.data.service
 
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
@@ -209,6 +210,85 @@ class DoseTrackingTest {
             }
             run.database.close()
         }
+    }
+
+    @Test
+    fun crossingTheDateLine_neitherRepeatsNorBackfillsADose() = runTest {
+        app.zone = TimeZone.of("Pacific/Auckland")
+        app.travel(march(2), "12:00") // After today's dose, which is before the schedule existed.
+        val medication = app.medication()
+        app.daily(medication, march(2))
+        app.travel(march(4), "12:00")
+        app.resolver.resolve()
+
+        app.zone = TimeZone.of("Pacific/Honolulu") // Local time jumps back to March 3.
+        app.resolver.resolve()
+        app.travel(march(6), "12:00")
+        app.resolver.resolve()
+
+        // March 2 stays unrecorded however the cutoff reads in the new zone.
+        assertEquals(listOf(march(3), march(4), march(5)), app.records().map { it.doseDate })
+    }
+
+    @Test
+    fun aDoseInADaylightSavingGapOrOverlap_isRecordedOnce() = runTest {
+        for ((first, last) in listOf(march(28) to march(30), LocalDate(2026, 10, 24) to LocalDate(2026, 10, 26))) {
+            val run = TrackingHarness()
+            run.travel(first, "00:00")
+            val medication = run.medication()
+            run.daily(medication, first, time = "02:30")
+            run.travel(last.plus(2, DateTimeUnit.DAY), "12:00")
+            run.resolver.resolve()
+            run.resolver.resolve()
+
+            assertEquals(
+                listOf(first, first.plus(1, DateTimeUnit.DAY), last, last.plus(1, DateTimeUnit.DAY)),
+                run.history.getByMedicationIdSync(medication).mapNotNull { it.doseDate }.sorted(),
+            )
+            run.database.close()
+        }
+    }
+
+    @Test
+    fun aFixedZoneDoseAheadOfTheDevice_showsTodayAndCountsOnItsOwnDate() = runTest {
+        app.zone = TimeZone.currentSystemDefault()
+        app.travel(march(1), "00:00")
+        val medication = app.medication(
+            createMedication(timeZoneMode = TimeZoneMode.FIXED, anchorTimeZone = "Pacific/Kiritimati"),
+        )
+        // 01:00 there on March 3 is still March 2 on the device.
+        app.daily(medication, march(1), time = "01:00")
+        app.travel(march(2), "23:59")
+
+        val today = app.log.getEventsForDateWithMedication(march(2), isToday = true).first()
+
+        assertEquals(true, today.pending.any { it.event.doseDate == march(3) })
+        assertEquals(listOf(march(2)), app.projector.projectDates(march(2), march(2)).map { it.doseDate })
+    }
+
+    /** What both platforms' alarm reconcilers ask: is a dose still due at this time, and what is next. */
+    @Test
+    fun alarmQueries_followUndoAndTimeChanges() = runTest {
+        app.zone = TimeZone.currentSystemDefault()
+        app.travel(march(1), "06:00")
+        val medication = app.medication()
+        val id = app.daily(medication, march(1))
+        val eight = app.at(march(1), "08:00")
+        suspend fun dueAtEight() = app.projector.getPendingEventsAtTime(eight).size
+
+        app.travel(march(1), "09:00")
+        app.log.markAsTaken(app.day(march(1)).single(), 1.0)
+        assertEquals(0, dueAtEight())
+        app.log.deleteHistoryRecord(app.day(march(1)).single())
+        assertEquals(1, dueAtEight(), "Undone within a day, so its reminder stays")
+
+        // A due dose keeps its time, so a snoozed reminder still finds it.
+        app.edit(id) { it.copy(timeOfDay = "21:00") }
+        assertEquals(1, dueAtEight())
+        assertEquals(app.at(march(2), "21:00"), app.projector.findNextPendingEvent(app.nowMs)?.scheduledTime)
+
+        app.travel(march(2), "09:00")
+        assertEquals(0, dueAtEight(), "Undone over a day ago, so it never notifies")
     }
 
     private suspend fun TrackingHarness.records() = history

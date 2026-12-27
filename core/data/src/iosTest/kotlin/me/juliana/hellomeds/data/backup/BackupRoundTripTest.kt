@@ -83,4 +83,50 @@ class BackupRoundTripTest {
         target.import(source.export(withStock = false), ImportDecision.REPLACE)
         assertEquals(10.0, target.total())
     }
+
+    @Test
+    fun deletedSchedulesStayDeleted_andPartialBackupsOnlyReplaceTheirPart() = runTest {
+        val source = TrackingHarness()
+        source.travel(mar1, "00:00")
+        val med = source.medication(createMedication())
+        val schedule = source.daily(med, mar1)
+        source.stock.enableStockTracking(
+            source.medications.getByIdSync(med)!!,
+            TrackingPrecision.EXACT,
+            30.0,
+            null,
+            null,
+            null,
+        )
+        source.travel(mar2, "12:00")
+        source.log.markAsTaken(source.day(mar1).single(), 1.0)
+        source.edit(schedule) { it.copy(isArchived = true, deletedAt = source.nowMs) }
+
+        val full = source.export(withStock = true)
+        // Released apps would revive it if it were listed with the others.
+        assertTrue(full.medications.single().schedules.isEmpty())
+        assertEquals(1, full.medications.single().deletedSchedules.size)
+        assertEquals(1, full.medications.single().history.size)
+
+        val target = TrackingHarness()
+        target.travel(mar2, "13:00")
+        target.import(full, ImportDecision.IMPORT_AS_NEW)
+        assertEquals(29.0, target.total())
+        assertTrue(target.day(mar2).isEmpty())
+
+        // Schedules only: the level stays. Stock only: the backup's level wins.
+        val id = target.medications.getAllSuspend().single().id
+        target.stock.recordCorrection(id, 10.0)
+        val parts = full.medications.single()
+        target.import(
+            full.copy(medications = listOf(parts.copy(history = emptyList(), stock = null, stockEvents = emptyList()))),
+            ImportDecision.REPLACE,
+        )
+        assertEquals(10.0, target.total())
+        target.import(
+            full.copy(medications = listOf(parts.copy(history = emptyList(), deletedSchedules = emptyList()))),
+            ImportDecision.REPLACE,
+        )
+        assertEquals(29.0, target.total())
+    }
 }

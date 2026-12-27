@@ -17,6 +17,7 @@ import me.juliana.hellomeds.data.service.DoseKey
 import me.juliana.hellomeds.data.service.DueDose
 import me.juliana.hellomeds.data.service.DueDoseChoice
 import me.juliana.hellomeds.data.service.ScheduleEditor
+import me.juliana.hellomeds.data.service.StockAlerts
 import me.juliana.hellomeds.data.util.TransactionRunner
 
 class MedicationRepository(
@@ -25,6 +26,7 @@ class MedicationRepository(
     private val transactionRunner: TransactionRunner,
     private val reconciler: ScheduleReconciler,
     private val editor: ScheduleEditor,
+    private val alerts: StockAlerts,
 ) {
 
     fun getAll(): Flow<List<Medication>> = medicationDao.getAll()
@@ -66,6 +68,7 @@ class MedicationRepository(
 
     suspend fun delete(medication: Medication) {
         medicationDao.delete(medication)
+        alerts.dismiss(medication.id)
         compactDisplayOrder()
         // Cascades to schedules via FK, so reconcile to cancel stale alarms.
         reconciler.reconcile()
