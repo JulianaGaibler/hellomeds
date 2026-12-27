@@ -135,4 +135,82 @@ class StockTrackingTest {
         assertEquals(3.0, app.total(med))
         assertEquals(listOf("low 1", "low gone"), app.alerted)
     }
+
+    @Test
+    fun undoingADoseACountIncludes_changesNothingUntilItIsTakenAgain() = runTest {
+        val app = TrackingHarness()
+        app.travel(day(1), "00:00")
+        val med = app.medication(createMedication().copy(unloggedDoseAction = UnloggedDoseAction.TAKE))
+        app.daily(med, day(1))
+        app.enable(med, 30.0)
+        app.travel(day(6), "12:00")
+        app.stock.recordCorrection(med, 20.0)
+        app.resolver.resolve(confirmed = true)
+        assertEquals(20.0, app.total(med))
+
+        app.log.deleteHistoryRecord(app.day(day(2)).single())
+        assertEquals(20.0, app.total(med))
+        app.log.markAsTaken(app.day(day(2)).single(), 1.0)
+        assertEquals(19.0, app.total(med))
+        // Changing the amount of an included dose moves stock by the difference.
+        val included = app.day(day(3)).single().historyRecord!!
+        app.log.updateTaken(included.id, 2.0, included.takenTime!!)
+        assertEquals(18.0, app.total(med))
+
+        // A count made while the clock was far ahead does not swallow later doses for good.
+        app.travel(day(30), "12:00")
+        app.stock.recordCorrection(med, 50.0)
+        app.travel(day(8), "12:00")
+        app.resolver.resolve(confirmed = true)
+        app.travel(day(10), "12:00")
+        app.resolver.resolve(confirmed = true)
+        assertEquals(49.0, app.total(med))
+    }
+
+    @Test
+    fun aRefill_replacesAContainerStartThatStillWaitsForASchedule() = runTest {
+        val app = TrackingHarness()
+        app.travel(day(10), "00:00")
+        val med = app.medication()
+        app.enable(med, 2.0, TrackingPrecision.ESTIMATED, capacity = 10.0, openedAt = app.at(day(5), "00:00"))
+        app.stock.recordRefill(med, 1.0)
+        app.daily(med, day(5))
+        app.alerts.reconcile()
+
+        assertEquals(30.0, app.reader.level(app.tracked(med)).doses)
+    }
+
+    @Test
+    fun aBlockedAlert_isPostedOnceNotificationsAreAllowed() = runTest {
+        val app = TrackingHarness()
+        app.travel(day(1), "00:00")
+        val med = app.medication()
+        app.presenter.allowed = false
+        app.enable(med, 3.0, threshold = 5.0)
+        app.presenter.allowed = true
+        app.alerts.reconcile()
+        app.alerts.reconcile()
+
+        assertEquals(listOf("low 3"), app.alerted)
+    }
+
+    @Test
+    fun theAlertScheduledAhead_movesWithTheStockAndIsNotRepeated() = runTest {
+        val app = TrackingHarness()
+        app.travel(day(1), "00:00")
+        app.presenter.schedulesAhead = true
+        val med = app.medication()
+        app.daily(med, day(1))
+        app.enable(med, 2.0, TrackingPrecision.ESTIMATED, capacity = 10.0, threshold = 1.0)
+        // The tenth dose leaves one container.
+        assertEquals(app.at(day(10), "08:00"), app.presenter.crossing)
+        app.stock.recordRefill(med, 1.0)
+        assertEquals(app.at(day(20), "08:00"), app.presenter.crossing)
+
+        // The system showed it while the app was closed.
+        app.travel(day(21), "12:00")
+        app.alerts.reconcile()
+        assertEquals(emptyList(), app.alerted)
+        assertEquals(true, app.tracked(med).lowStockAlertSent)
+    }
 }

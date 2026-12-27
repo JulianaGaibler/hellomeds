@@ -3,6 +3,7 @@
 
 package me.juliana.hellomeds.ui.features.tracking
 
+import me.juliana.hellomeds.data.model.enums.TrackingPrecision
 import me.juliana.hellomeds.shared.tracking_auto_logged_hint
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -57,6 +58,7 @@ import me.juliana.hellomeds.shared.log_medication_edit_title
 import me.juliana.hellomeds.shared.log_medication_scheduled
 import me.juliana.hellomeds.shared.log_medication_time
 import me.juliana.hellomeds.shared.log_medication_date
+import me.juliana.hellomeds.shared.log_medication_exempt_hint
 import me.juliana.hellomeds.shared.log_medication_future
 import me.juliana.hellomeds.shared.log_medication_title
 import me.juliana.hellomeds.ui.compat.platformContext
@@ -243,6 +245,19 @@ fun MedicationLogBottomSheet(
                         text = stringResource(Res.string.log_medication_future),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+
+            // Undoing a dose that a typed stock number includes leaves the number alone
+            if (!isNewLog && event.historyRecord?.exempt == true && medication.stockTrackingEnabled &&
+                medication.trackingPrecision == TrackingPrecision.EXACT
+            ) {
+                item {
+                    Text(
+                        text = stringResource(Res.string.log_medication_exempt_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

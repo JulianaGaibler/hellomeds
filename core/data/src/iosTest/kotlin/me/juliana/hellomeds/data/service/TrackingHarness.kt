@@ -37,13 +37,14 @@ class TrackingHarness : TimeProvider, Clock {
     val schedules = database.scheduleDao()
     val history = database.medicationHistoryDao()
     val state = FakeResolverState()
-    private val transactions = RoomTransactionRunner(database)
+    val transactions = RoomTransactionRunner(database)
 
     val projector = ScheduleProjector(schedules, history, medications, this)
     val stockEvents = database.stockAdjustmentDao()
     val reader = StockReader(medications, stockEvents, history, schedules, projector, this)
     val alerted = mutableListOf<String>()
-    val alerts = StockAlerts(medications, history, reader, RecordingPresenter(alerted), this)
+    val presenter = RecordingPresenter(alerted)
+    val alerts = StockAlerts(medications, history, reader, presenter, this)
     val stock = StockTrackingRepository(
         medications, stockEvents, transactions, schedules, StockPredictionEngine(this), history, reader, alerts,
         this,
@@ -117,7 +118,19 @@ class TrackingHarness : TimeProvider, Clock {
 
 /** Keeps what was shown and dismissed, in order. */
 class RecordingPresenter(private val log: MutableList<String>) : StockAlertPresenter {
+    /** False when permission or the channel blocks notifications. */
+    var allowed = true
+
+    /** As on iOS, when set. */
+    override var schedulesAhead = false
+    var crossing: Long? = null
+
+    override suspend fun scheduleLowStock(medication: Medication, total: Double, atMillis: Long?) {
+        crossing = atMillis
+    }
+
     override suspend fun showLowStock(medication: Medication, total: Double): Boolean {
+        if (!allowed) return false
         log += "low ${total.toInt()}"
         return true
     }

@@ -22,6 +22,7 @@
 
 	<!-- Common Actions -->
 	<string name="action_edit">Bearbeiten</string>
+	<string name="log_medication_exempt_hint">Deine letzte Bestandsaktualisierung enthielt diese Dosis bereits, daher ändert das Entfernen deinen Bestand nicht.</string>
 	<string name="action_delete">Löschen</string>
 	<string name="importance_label_reset_to_default">Zurücksetzen</string>
 	<string name="action_cancel">Abbrechen</string>
@@ -983,7 +984,7 @@
 	<string name="stock_depletion_confirm_title">Behälter als aufgebraucht markieren?</string>
 	<string name="stock_depletion_confirm_message">Dadurch wird die Behälteranzahl um eins reduziert. Rückgängig ist dies durch Aktualisierung des Vorrats möglich.</string>
 	<string name="stock_depletion_one_fewer">Zusätzlich einen weiteren Behälter entfernen</string>
-	<string name="stock_settings_doses_per_container_desc">Hilft bei der Schätzung, wann der aktuelle Behälter aufgebraucht ist</string>
+	<string name="stock_settings_doses_per_container_desc">Hilft bei der Schätzung, wann der aktuelle Behälter aufgebraucht ist. Änderungen gelten auch für deine jetzigen Behälter</string>
 	<string name="stock_settings_depletion_reminder_desc">Erinnert an die Vorratsaktualisierung, wenn ein Behälter voraussichtlich aufgebraucht ist</string>
 	<string name="stock_settings_remove_tracking">Vorratsverfolgung entfernen</string>
 

@@ -22,6 +22,7 @@
 
     <!-- Common Actions -->
     <string name="action_edit">Edit</string>
+    <string name="log_medication_exempt_hint">Your last stock update already included this dose, so removing it does not change your stock.</string>
     <string name="action_delete">Delete</string>
     <string name="importance_label_reset_to_default">Reset to default</string>
     <string name="action_cancel">Cancel</string>
@@ -996,7 +997,7 @@
     <string name="stock_depletion_confirm_title">Mark container as depleted?</string>
     <string name="stock_depletion_confirm_message">This will reduce your container count by one. You can undo this by updating your stock.</string>
     <string name="stock_depletion_one_fewer">Also remove one more container</string>
-    <string name="stock_settings_doses_per_container_desc">Helps estimate when your current container will run out</string>
+    <string name="stock_settings_doses_per_container_desc">Helps estimate when your current container will run out. Changes also apply to the containers you have now</string>
     <string name="stock_settings_depletion_reminder_desc">Reminds you to update your stock when a container is likely used up</string>
     <string name="stock_settings_remove_tracking">Remove stock tracking</string>
 

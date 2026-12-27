@@ -382,6 +382,23 @@
             "$ref": "#/$defs/schedule"
           },
           "description": "Deleted schedules that past days still show. Kept apart from schedules so that version 1 importers do not revive them."
+        },
+        "stockEvents": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/stockEvent"
+          },
+          "description": "Stock counts and refills, in order. Exported with the stock settings. Replaces stockAdjustments, which current versions leave empty."
+        },
+        "lastUserCountAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null,
+          "description": "When the user last typed a stock number. Doses the app records for earlier times are already part of it."
         }
       }
     },
@@ -466,6 +483,22 @@
           "format": "date-time",
           "default": null,
           "description": "ISO-8601 timestamp of when the current container was opened. Used for estimated depletion calculations."
+        },
+        "levelInDoses": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null,
+          "description": "Doses left, where currentStockQuantity counts containers."
+        },
+        "statedContainers": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null,
+          "description": "Containers the user expects to have, which the schedule may already have used up."
         }
       }
     },
@@ -675,6 +708,16 @@
           "format": "date",
           "default": null,
           "description": "The date of the scheduled dose this entry answers. With the schedule it identifies the dose."
+        },
+        "covered": {
+          "type": "number",
+          "default": 0,
+          "description": "The part of this dose that a stock count already includes."
+        },
+        "exempt": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when undoing this dose must not change stock."
         }
       }
     },
@@ -871,6 +914,55 @@
           ],
           "default": null,
           "description": "IANA timezone ID used when timeZoneMode is FIXED."
+        }
+      }
+    },
+    "stockEvent": {
+      "type": "object",
+      "required": [
+        "quantity"
+      ],
+      "description": "A count sets the level at its time. A refill adds to it.",
+      "properties": {
+        "quantity": {
+          "type": "number",
+          "description": "Doses, or containers when no pack size is set."
+        },
+        "timestamp": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null,
+          "description": "When it happened."
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "INITIAL_STOCK",
+            "MANUAL_CORRECTION",
+            "CONTAINER_DEPLETED",
+            "REFILL"
+          ],
+          "default": "MANUAL_CORRECTION",
+          "description": "REFILL adds. Every other type is a count."
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "User notes. May contain personal information."
+        },
+        "statedContainers": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null,
+          "description": "Containers the user expects to have at this point."
         }
       }
     }
